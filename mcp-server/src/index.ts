@@ -33,7 +33,7 @@ import {
 } from "./gateway-client.js";
 import { memoAdd, memoFormat, memoRecordRecall } from "./hot-memo.js";
 import { formatRecallDcp, formatScanDcp } from "./dcp-format.js";
-import { setWatch, ingestEvent, formatState, registerExecutor, loadExternalServices, routeOutput, registerSink, setLastPushNodeId, recordEngramWeights } from "./receptor/index.js";
+import { setWatch, formatState, registerExecutor, loadExternalServices, routeOutput, registerSink, setLastPushNodeId, recordEngramWeights } from "./receptor/index.js";
 import { startReceptorHttp, isReceptorPrimary, stopReceptorHttp } from "./receptor/http.js";
 import { closeAllMcpClients } from "./receptor/mcp-executor.js";
 
@@ -50,7 +50,7 @@ const server = new McpServer({
 
 server.tool(
   "engram_pull",
-  "Search stored knowledge. Semantic query or fetch by ID. Project-scoped by default.",
+  "Search stored knowledge by meaning (query), or fetch one node by its id (entryId). Scoped to the current project unless crossProject is true. Use it when starting a task that earlier sessions may have covered; to browse by tag without a query, use engram_ls. Each search result counts as a recall hit and raises that node's weight, so flag results that turn out wrong with engram_flag. Each result carries summary, content, tags, id, weight, hits, status and a relevance score; an empty search returns ways to widen it.",
   {
     query: z.string().optional().describe("Natural language search query (omit if using entryId)"),
     entryId: z.string().optional().describe("Fetch a specific node by ID (omit if using query)"),
@@ -253,7 +253,7 @@ server.tool(
 
 server.tool(
   "engram_status",
-  "Get Engram statistics: total nodes, recent/fixed counts, and store health.",
+  "Show store health and counts: total, recent and fixed nodes, every project with its node count, and whether this instance owns the receptor. Also reports recent recall misses (the weakest queries), metabolism verdicts (nodes promoted, died or demoted) and dedup near-misses. Use it to find the right projectId or to see why recall comes back weak. Read-only.",
   {
     projectId: z.string().optional().describe("Project filter"),
   },
@@ -387,7 +387,7 @@ server.tool(
 
 server.tool(
   "engram_flag",
-  "Negative weight signal for outdated/incorrect/superseded nodes. Positive feedback is automatic via recall hits.",
+  "Lower a node's weight when recalled knowledge is outdated, incorrect, superseded by another node, or merged into another. Take entryId from engram_pull or engram_ls results. There is no positive counterpart: appearing in engram_pull results already raises weight. Returns the node's new weight; an unknown id returns not found.",
   {
     entryId: z.string().describe("The node ID to send feedback for (from recall/scan results)"),
     signal: z.enum(["outdated", "incorrect", "superseded", "merged"]).describe("Type of negative signal"),
@@ -472,7 +472,7 @@ server.tool(
       if (result.entries.length === 0) {
         const filters = [tag && `tag=${tag}`, status && `status=${status}`].filter(Boolean).join(", ");
         return {
-          content: [{ type: "text", text: `No entries for project:${resolvedProjectId}${filters ? ` (${filters})` : ""}.\n\nHint: No knowledge stored yet. Use engram_push to add knowledge.` }],
+          content: [{ type: "text", text: `No entries for project:${resolvedProjectId}${filters ? ` (${filters})` : ""}.\n\nHint: ${filters ? "Nothing matches these filters. Drop tag/status to list everything." : "No knowledge stored for this project yet. Use engram_push to add knowledge."}` }],
         };
       }
 
@@ -509,7 +509,7 @@ server.tool(
 
 server.tool(
   "engram_watch",
-  "Receptor watch mode. Controls behavior monitoring and emotion tracking.",
+  "Start, stop or inspect the receptor, which reads this session's Claude Code hook events (tool calls, failures, turns) and turns them into behavior signals that appear in later engram tool responses. start begins monitoring (learn, persona and priorBlock apply only to start); stop ends it and returns a session summary; status, or no action, shows the current state. Only one engram instance owns the receptor; on any other instance this tool reports that it is unavailable.",
   {
     action: z.enum(["start", "stop", "status"]).optional()
       .describe("start=begin monitoring, stop=end+summary, omit or status=show current state"),
@@ -519,13 +519,8 @@ server.tool(
       .describe("Enable persona loading — apply prior session's Persona (body calibration) on start, export on stop. Only applies on start."),
     priorBlock: z.boolean().optional()
       .describe("Enable Prior Block — inject prior session's experience arc into start response, include in Experience Package on stop. Only applies on start."),
-    event: z.object({
-      tool_name: z.string(),
-      tool_input: z.record(z.unknown()).optional(),
-      exit_code: z.number().optional(),
-    }).optional().describe("[Internal] Hook event from Claude Code. Do not set manually."),
   },
-  async ({ action, learn, persona, priorBlock, event }) => {
+  async ({ action, learn, persona, priorBlock }) => {
     // Secondary instance: receptor is managed by the primary instance
     if (!isReceptorPrimary()) {
       return {
@@ -538,11 +533,6 @@ server.tool(
             "Disabled:   engram_watch (receptor, session points, weight snapshots, persona)",
         }],
       };
-    }
-
-    // Ingest event if provided
-    if (event) {
-      ingestEvent(event);
     }
 
     // Start/stop

@@ -102,10 +102,10 @@ async function main() {
       console.log('');
     }
 
-    console.log('ACTION REQUIRED:');
-    console.log('1. Call engram_pull with your current task query to check for prior knowledge.');
-    console.log('2. Push milestones, bug fixes, and design decisions throughout the session.');
-    console.log('3. Flag any recalled knowledge that is outdated or wrong.');
+    console.log('Engram this session:');
+    console.log('- Before starting the task, run engram_pull with it as the query; earlier sessions may already have solved it.');
+    console.log('- Push milestones, bug fixes and design decisions as they happen; anything not pushed is gone next session.');
+    console.log('- Flag recalled knowledge that turns out outdated or wrong, so its weight drops.');
     console.log('=== End Briefing ===');
   } catch (err) {
     console.log('[engram] Briefing failed: ' + err.message);
