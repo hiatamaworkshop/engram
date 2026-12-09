@@ -164,10 +164,13 @@ function receptorSuppression(
   const axes = SIGNAL_AXES[signalKind];
   if (!axes || axes.length === 0) return 1.0; // unknown signal — no suppression
 
-  // Max receptor satiation on relevant axes (decayed by time)
+  // Max receptor satiation on relevant axes (decayed by time).
+  // Satiation is a magnitude: seeking is signed, and a hunger-side fire
+  // (negative seeking) satiates as much as a curiosity-side one. Reading the
+  // signed value left hunger-side seeking methods with no refractory at all.
   let maxLevel = 0;
   for (const axis of axes) {
-    const level = state.emotion[axis] * remaining;
+    const level = Math.abs(state.emotion[axis]) * remaining;
     if (level > maxLevel) maxLevel = level;
   }
 

@@ -192,11 +192,18 @@ export function generateSignals(
   const sig = (kind: FireSignalKind, intensity: number): FireSignal =>
     ({ kind, intensity, ts, emotion, agentState, pattern });
 
+  // Signal strength on an axis. seeking is signed (+ curiosity, − hunger/
+  // uncertainty) and both directions fire, so its strength is the absolute
+  // value. The sign is not lost: it stays in signal.emotion.seeking.
+  // Emitting the signed value made every hunger-side seeking signal score
+  // negative in passive.ts and never reach the fire threshold.
+  const magnitude = (axis: EmotionAxis): number =>
+    axis === "seeking" ? Math.abs(emotion[axis]) : emotion[axis];
+
   function shouldFire(axis: EmotionAxis): boolean {
     const threshold = thr(axis);
     const hold = getHold(axis);
-    // seeking uses absolute value (both curiosity and desperation trigger)
-    const value = axis === "seeking" ? Math.abs(emotion[axis]) : emotion[axis];
+    const value = magnitude(axis);
 
     if (value >= threshold) {
       hold.active = true;
@@ -227,7 +234,7 @@ export function generateSignals(
   for (const compound of COMPOUNDS) {
     const fires = compound.requires.map(axis => shouldFire(axis));
     if (fires.every(Boolean)) {
-      const intensities = compound.requires.map(axis => emotion[axis]);
+      const intensities = compound.requires.map(axis => magnitude(axis));
       const intensity = compound.intensity === "max"
         ? Math.max(...intensities)
         : intensities.reduce((a, b) => a + b, 0);
@@ -237,7 +244,6 @@ export function generateSignals(
   }
 
   // Individual spikes
-  // For seeking: fire on absolute value (both curiosity and desperation are signal-worthy)
   const checks: Array<[EmotionAxis, FireSignalKind]> = [
     ["frustration", "frustration_spike"],
     ["seeking", "seeking_spike"],
@@ -253,7 +259,7 @@ export function generateSignals(
     if (inCompound) continue;
 
     if (shouldFire(axis)) {
-      signals.push(sig(kind, emotion[axis]));
+      signals.push(sig(kind, magnitude(axis)));
     }
   }
 
