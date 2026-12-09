@@ -30,16 +30,18 @@ export function loadContext(): EngramContext {
  * Auto-derive projectId from git remote or cwd.
  * Priority: ENGRAM_PROJECT_ID env (checked in loadContext) → git remote origin → cwd basename
  * Skips cwd fallback if cwd is the user's home directory (avoids silent mis-scoping).
+ * The id is the repository name alone, without owner or .git — the same rule
+ * the gateway's normalizeProjectId applies to every caller.
  */
 function detectProjectId(): string | undefined {
-  // 1. git remote origin → "owner/repo" format
+  // 1. git remote origin → repository name
   try {
     const remote = execSync("git remote get-url origin", {
       encoding: "utf-8",
       timeout: 3000,
       stdio: ["pipe", "pipe", "pipe"],
     }).trim();
-    const match = remote.match(/[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?$/);
+    const match = remote.match(/([^/:\\]+?)(?:\.git)?\/?$/);
     if (match) return match[1];
   } catch {
     // not a git repo or git not available

@@ -13,10 +13,12 @@ GATEWAY="${ENGRAM_GATEWAY_URL:-http://localhost:3100}"
 # --- Auto-detect projectId and export via CLAUDE_ENV_FILE ---
 if [ -n "$CLAUDE_ENV_FILE" ]; then
   DETECTED_PID=""
-  # Priority 1: git remote origin → owner/repo
+  # Priority 1: git remote origin → repository name (no owner, no .git)
   REMOTE=$(git remote get-url origin 2>/dev/null)
   if [ -n "$REMOTE" ]; then
-    DETECTED_PID=$(echo "$REMOTE" | sed -E 's#.*/([^/]+/[^/]+?)(\.git)?$#\1#')
+    REMOTE="${REMOTE%/}"
+    REMOTE="${REMOTE%.git}"
+    DETECTED_PID="${REMOTE##*[/:]}"
   fi
   # Priority 2: cwd basename (skip if home dir)
   if [ -z "$DETECTED_PID" ]; then

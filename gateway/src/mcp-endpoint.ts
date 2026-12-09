@@ -26,6 +26,7 @@ import {
 } from "./upper-layer/index.js";
 import { touchProject } from "./digestor.js";
 import { handleIngest } from "./handlers/ingest.js";
+import { normalizeProjectId } from "./project-id.js";
 
 // ---- MCP Server instance ----
 
@@ -76,7 +77,7 @@ Set crossProject=true to search across ALL projects.`,
           return { content: [{ type: "text" as const, text: "Provide either query or entryId." }] };
         }
 
-        const scopedProject = crossProject ? undefined : projectId;
+        const scopedProject = crossProject ? undefined : normalizeProjectId(projectId);
         if (scopedProject) touchProject(scopedProject);
 
         const results = await searchNodes({
@@ -127,7 +128,8 @@ Set crossProject=true to search across ALL projects.`,
         .default("session-end"),
       sessionId: z.string().optional(),
     },
-    async ({ capsuleSeeds, projectId, trigger, sessionId }) => {
+    async ({ capsuleSeeds, projectId: rawProjectId, trigger, sessionId }) => {
+      const projectId = normalizeProjectId(rawProjectId);
       try {
         touchProject(projectId);
         const result = await handleIngest({
@@ -160,7 +162,7 @@ Set crossProject=true to search across ALL projects.`,
     async ({ projectId }) => {
       try {
         const stats = getUpperLayerStats();
-        const counts = await getNodeCounts(projectId);
+        const counts = await getNodeCounts(normalizeProjectId(projectId));
         const projects = await listProjects();
 
         const lines = [
@@ -224,7 +226,8 @@ Signals: outdated (-2), incorrect (-3), superseded (-2), merged (-1).`,
       limit: z.number().min(1).max(30).default(10),
       sort: z.enum(["recent", "weight"]).optional(),
     },
-    async ({ projectId, tag, status, limit, sort }) => {
+    async ({ projectId: rawProjectId, tag, status, limit, sort }) => {
+      const projectId = normalizeProjectId(rawProjectId);
       try {
         touchProject(projectId);
         const entries = await listNodes(projectId, limit, { tag, status, sort });

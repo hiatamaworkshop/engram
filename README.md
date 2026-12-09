@@ -265,7 +265,7 @@ Inactive projects hibernate (TTL frozen). Expired/demoted nodes are emitted to a
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `GATEWAY_URL` | `http://localhost:3100` | MCP server → Gateway connection |
-| `ENGRAM_PROJECT_ID` | auto-detected | Override project scope (falls back to git remote or cwd) |
+| `ENGRAM_PROJECT_ID` | auto-detected | Override project scope (falls back to the git remote's repository name, then cwd; the gateway strips owner and `.git` from any projectId) |
 | `ENGRAM_USER_ID` | `"default"` | User identifier |
 | `RECEPTOR_PORT` | `3101` | Receptor HTTP listener port |
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant connection (gateway + receptor) |

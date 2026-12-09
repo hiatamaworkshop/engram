@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { loadConfig } from "./config.js";
 import { handleRecall } from "./handlers/recall.js";
 import { handleIngest } from "./handlers/ingest.js";
+import { normalizeProjectId } from "./project-id.js";
 import { handleStatus } from "./handlers/status.js";
 import { handleScan } from "./handlers/scan.js";
 import { handleFeedback } from "./handlers/feedback.js";
@@ -65,6 +66,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   if (method === "POST" && url === "/recall") {
     try {
       const body = (await readBody(req)) as RecallRequest;
+      body.projectId = normalizeProjectId(body.projectId);
       if (body.projectId) touchProject(body.projectId);
       const result = await handleRecall(body);
       sendJson(res, 200, result);
@@ -78,7 +80,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   if (method === "POST" && url === "/ingest") {
     try {
       const body = (await readBody(req)) as IngestRequest;
-      if (body.projectId) touchProject(body.projectId);
+      if (body.projectId) {
+        body.projectId = normalizeProjectId(body.projectId);
+        touchProject(body.projectId);
+      }
       const result = await handleIngest(body);
       sendJson(res, result.status === "accepted" ? 202 : 422, result);
     } catch (err) {
@@ -111,11 +116,12 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         sendJson(res, 400, { error: "projectId is required" });
         return;
       }
-      addActiveProject(body.projectId);
+      const projectId = normalizeProjectId(body.projectId);
+      addActiveProject(projectId);
       if (body.ttlSeconds && body.ttlSeconds > 0) {
         updateTtl(body.ttlSeconds);
       }
-      sendJson(res, 200, { status: "activated", projectId: body.projectId, ttlSeconds: getTtlSeconds() });
+      sendJson(res, 200, { status: "activated", projectId, ttlSeconds: getTtlSeconds() });
     } catch (err) {
       sendJson(res, 400, { error: (err as Error).message });
     }
@@ -130,8 +136,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         sendJson(res, 400, { error: "projectId is required" });
         return;
       }
-      await removeActiveProject(body.projectId);
-      sendJson(res, 200, { status: "deactivated", projectId: body.projectId });
+      const projectId = normalizeProjectId(body.projectId);
+      await removeActiveProject(projectId);
+      sendJson(res, 200, { status: "deactivated", projectId });
     } catch (err) {
       sendJson(res, 400, { error: (err as Error).message });
     }
@@ -173,7 +180,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   if (method === "GET" && url.startsWith("/status")) {
     try {
       const parsed = new URL(url, "http://localhost");
-      const projectId = parsed.searchParams.get("projectId") ?? undefined;
+      const projectId = normalizeProjectId(parsed.searchParams.get("projectId") ?? undefined);
       const result = await handleStatus(projectId);
       sendJson(res, 200, result);
     } catch (err) {
@@ -186,7 +193,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   const scanMatch = method === "GET" && url.match(/^\/scan\/([^/?]+)/);
   if (scanMatch) {
     try {
-      const projectId = decodeURIComponent(scanMatch[1]);
+      const projectId = normalizeProjectId(decodeURIComponent(scanMatch[1]));
       touchProject(projectId);
       const parsed = new URL(url, "http://localhost");
       const limit = parseInt(parsed.searchParams.get("limit") ?? "10", 10);

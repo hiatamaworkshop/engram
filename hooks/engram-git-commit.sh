@@ -35,7 +35,7 @@ process.stdin.on('end', async () => {
     if (!projectId) {
       try {
         const remote = execSync('git remote get-url origin', { encoding: 'utf8' }).trim();
-        const m = remote.match(/\/([^/]+\/[^/]+?)(?:\.git)?$/);
+        const m = remote.match(/([^/:]+?)(?:\.git)?\/?$/);  // repository name, no owner
         if (m) projectId = m[1];
       } catch {}
     }
