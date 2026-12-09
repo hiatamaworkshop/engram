@@ -30,6 +30,8 @@ export interface EmotionProfile {
     compounds: Array<{
       id: string;
       requires: EmotionAxis[];
+      /** Which side of the signed seeking axis the compound needs. Absent: either side. */
+      seekingSign?: "negative" | "positive";
       intensity: "max" | "sum";
       priority: boolean;
     }>;

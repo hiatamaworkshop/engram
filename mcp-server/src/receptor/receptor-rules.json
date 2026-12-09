@@ -1,5 +1,5 @@
 {
-  "$schema": "Passive receptor method definitions. See docs/PASSIVE_RECEPTOR_DESIGN.md",
+  "$schema": "Passive receptor method definitions. See docs/PASSIVE_RECEPTOR_DESIGN.md. trigger.sensitivity multiplies the score (intensity x sensitivity x ...), so a LOW value makes a method HARDER to fire; a method fires at score >= 0.15. To accept broadly, raise it: 0.7 lets a signal at the minimum threshold 0.25 fire.",
   "methods": [
     {
       "id": "engram_probe",
@@ -135,7 +135,7 @@
       "trigger": {
         "signals": ["*"],
         "states": ["stuck", "exploring", "deep_work", "idle"],
-        "sensitivity": 0.1,
+        "sensitivity": 0.7,
         "frequency": "high"
       },
       "action": {

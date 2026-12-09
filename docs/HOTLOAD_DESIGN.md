@@ -522,7 +522,7 @@ executor を registry に登録するだけ。既存の passive.ts のスコア�
   "mode": "background",
   "trigger": {
     "signals": ["*"],
-    "sensitivity": 0.1,
+    "sensitivity": 0.7,
     "frequency": "high"
   },
   "action": {
@@ -550,7 +550,8 @@ executor を registry に登録するだけ。既存の passive.ts のスコア�
 }
 ```
 
-- `action_logger`: 感度 0.1 / frequency high — 広く受容し淡々と記録
+- `action_logger`: 感度 0.7 / frequency high — 広く受容し淡々と記録（記録するかは executor の isKeypoint が決める）
+  - 感度はスコアへの乗数（強度 × 感度 × …、発火は 0.15 以上）。当初の 0.1 では強度 1 でもスコア 0.1 に留まり、一度も発火しなかった。0.7 なら最低閾値 0.25 の信号でも 0.175 で発火する
 - `future_probe`: stuck 系シグナルのみ反応 — 予測結果を FIFO に流す
 
 ### 実装タスク

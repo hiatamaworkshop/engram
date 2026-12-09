@@ -31,6 +31,18 @@ describe("seeking signal strength", () => {
     assert.ok(fired.includes("path_suggest"), `fired: ${fired.join(", ")}`);
   });
 
+  it("frustration with hunger-side seeking is the stuck compound", () => {
+    const kinds = generateSignals(emotion({ frustration: 0.9, seeking: -0.9 }), undefined, { agentState: "stuck", pattern: "trial_error" })
+      .map((s) => s.kind);
+    assert.deepEqual(kinds, ["compound_frustration_seeking"]);
+  });
+
+  it("frustration with curiosity-side seeking is not the stuck compound", () => {
+    const kinds = generateSignals(emotion({ frustration: 0.9, seeking: 0.9 }), undefined, { agentState: "exploring", pattern: "exploration" })
+      .map((s) => s.kind);
+    assert.deepEqual(kinds, ["frustration_spike", "seeking_spike"]);
+  });
+
   it("a hunger-side fire suppresses the same method right after it", () => {
     const fired: string[] = [];
     onDispatch((methods) => fired.push(...methods.map((m) => m.id)));

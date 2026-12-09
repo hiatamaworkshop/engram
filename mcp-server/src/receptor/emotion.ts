@@ -230,8 +230,16 @@ export function generateSignals(
     return signals;
   }
 
+  // A compound may need one side of the signed seeking axis.
+  // compound_frustration_seeking was frustration + hunger before hunger was
+  // folded into negative seeking: frustration with curiosity is not stuck.
+  const seekingSideOk = (c: (typeof COMPOUNDS)[number]): boolean =>
+    c.seekingSign === undefined
+    || (c.seekingSign === "negative" ? emotion.seeking < 0 : emotion.seeking > 0);
+
   // Compound signals (from profile)
   for (const compound of COMPOUNDS) {
+    if (!seekingSideOk(compound)) continue;
     const fires = compound.requires.map(axis => shouldFire(axis));
     if (fires.every(Boolean)) {
       const intensities = compound.requires.map(axis => magnitude(axis));
@@ -254,7 +262,7 @@ export function generateSignals(
   for (const [axis, kind] of checks) {
     // Skip axes already consumed by compounds
     const inCompound = COMPOUNDS.some(c =>
-      c.requires.includes(axis) && c.requires.every(a => shouldFire(a)),
+      c.requires.includes(axis) && seekingSideOk(c) && c.requires.every(a => shouldFire(a)),
     );
     if (inCompound) continue;
 
