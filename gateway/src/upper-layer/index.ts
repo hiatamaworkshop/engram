@@ -124,14 +124,69 @@ const DEDUP_THRESHOLD = 0.92;
  */
 const SUPERSEDED_MARK = "[carried from superseded summary: ";
 
+/**
+ * Separator for the previous body kept after a merge that brings its own
+ * content. A near-duplicate push is as often an elaboration as a correction,
+ * so the old body is not the merge's to discard — it stays, marked as the
+ * earlier version. One generation only: the existing node's own carried
+ * section is dropped first, so repeated merges cannot grow the body.
+ */
+const PRIOR_MARK = "\n\n[earlier content, under summary: ";
+
+/**
+ * The newest body a stored node holds and the summary it was written under.
+ * A body carried by SUPERSEDED_MARK names its own summary; anything after
+ * PRIOR_MARK is an older generation and is dropped.
+ */
+function latestBody(content: string, summary: string): { body: string; summary: string } {
+  if (content.startsWith(SUPERSEDED_MARK)) {
+    const end = content.indexOf('"]\n');
+    if (end >= 0) {
+      return {
+        body: latestBody(content.slice(end + 3), summary).body,
+        summary: content.slice(SUPERSEDED_MARK.length + 1, end),
+      };
+    }
+  }
+  const at = content.indexOf(PRIOR_MARK);
+  return { body: (at >= 0 ? content.slice(0, at) : content).trim(), summary };
+}
+
+/**
+ * Body of a node after a merge. Exported for the merge-content check.
+ * Returns undefined when the existing body should stay as it is.
+ */
+export function mergeContent(
+  existingContent: string | undefined,
+  existingSummary: string | undefined,
+  newContent: string | undefined,
+): string | undefined {
+  const oldSummary = (existingSummary ?? "").slice(0, 120);
+
+  // No new body: the old one survives under a wording it was not written
+  // for. Kept for traceability but marked, so the mismatch is declared
+  // instead of silent. Marked once — the marker names the summary the
+  // content was authored under, and a second carry must not overwrite that.
+  if (!newContent) {
+    if (existingContent && !existingContent.startsWith(SUPERSEDED_MARK)) {
+      return `${SUPERSEDED_MARK}"${oldSummary}"]\n${existingContent}`;
+    }
+    return undefined;
+  }
+
+  const prior = latestBody(existingContent ?? "", oldSummary);
+  if (!prior.body || newContent.includes(prior.body)) return newContent;
+  return `${newContent}${PRIOR_MARK}"${prior.summary}"]\n${prior.body}`;
+}
+
 export async function ingestNodes(
   nodes: NodeSeed[],
   projectId: string,
   trigger = "session-end",
   sessionId = "unknown",
   userId?: string,
-): Promise<{ ingested: number; deduped: number }> {
-  if (!initialized || nodes.length === 0) return { ingested: 0, deduped: 0 };
+): Promise<{ ingested: number; deduped: number; mergedInto: string[] }> {
+  if (!initialized || nodes.length === 0) return { ingested: 0, deduped: 0, mergedInto: [] };
 
   const texts = nodes.map((n) => n.summary || "");
 
@@ -143,6 +198,7 @@ export async function ingestNodes(
   const newPoints: Array<{ id: string; vector: number[]; payload: UpperLayerPointPayload }> = [];
   const now = Date.now();
   let deduped = 0;
+  const mergedInto: string[] = [];
 
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
@@ -165,7 +221,8 @@ export async function ingestNodes(
     });
 
     if (top && willMerge) {
-      // Merge into existing node: union tags, prefer new content/DCP if provided.
+      // Merge into existing node: union tags, new content first with the
+      // previous body kept beneath it, new DCP fields if provided.
       //
       // The summary and its vector are replaced too. Keeping the old index
       // while swapping the body is the incoherent middle: only the summary
@@ -178,16 +235,7 @@ export async function ingestNodes(
       const existing = top.payload;
       const mergedTags = Array.from(new Set([...(existing.tags ?? []), ...(node.tags ?? [])]));
 
-      // When the summary is replaced but no new content arrives, the old
-      // content survives under a wording it was not written for. It is kept
-      // for traceability, but marked so the mismatch is declared instead of
-      // silent. Marked once — the marker names the summary the content was
-      // authored under, and a second carry must not overwrite that.
-      let carriedContent: string | undefined;
-      if (!node.content && existing.content && !existing.content.startsWith(SUPERSEDED_MARK)) {
-        const oldSummary = (existing.summary ?? "").slice(0, 120);
-        carriedContent = `${SUPERSEDED_MARK}"${oldSummary}"]\n${existing.content}`;
-      }
+      const content = mergeContent(existing.content, existing.summary, node.content);
 
       // Whole-point replace in ONE request. setPayload + updateVectors was
       // two requests, and a failure between them left the new summary
@@ -197,8 +245,7 @@ export async function ingestNodes(
         ...existing,
         summary: node.summary,
         tags: mergedTags,
-        ...(node.content ? { content: node.content } : {}),
-        ...(carriedContent ? { content: carriedContent } : {}),
+        ...(content !== undefined ? { content } : {}),
         ...(node.native ? { native: node.native } : {}),
         ...(node.schema ? { schema: node.schema } : {}),
         ...(node.index ? { index: node.index } : {}),
@@ -207,6 +254,7 @@ export async function ingestNodes(
         { id: top.id, vector, payload: mergedPayload },
       ]);
       deduped++;
+      mergedInto.push(String(top.id));
     } else {
       newPoints.push({
         id: randomUUID(),
@@ -242,7 +290,7 @@ export async function ingestNodes(
     console.log(`[upper-layer] ingested: project=${projectId} nodes=${newPoints.length}`);
   }
 
-  return { ingested: newPoints.length, deduped };
+  return { ingested: newPoints.length, deduped, mergedInto };
 }
 
 // ---- Search ----

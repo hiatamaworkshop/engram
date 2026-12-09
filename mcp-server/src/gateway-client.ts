@@ -33,6 +33,7 @@ export interface IngestResponse {
   projectId?: string;
   nodesIngested?: number;
   merged?: number;
+  mergedInto?: string[];
   dcpWarnings?: string[];
   schemaHint?: string;     // Interactive Schema: abbreviated or expanded hint
 }

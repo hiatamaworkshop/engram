@@ -85,6 +85,8 @@ server.tool(
         const detail = [
           r.summary,
           r.content ? `    ${r.content}` : null,
+          r.native ? `    native: ${JSON.stringify(r.native)}` : null,
+          r.schema ? `    schema: ${r.schema}` : null,
           `    hits=${r.hitCount} weight=${r.weight} status=${r.status}`,
           `    tags: ${r.tags.join(", ") || "(none)"}`,
           `    id: ${r.id}`,
@@ -224,6 +226,12 @@ server.tool(
       setLastPushNodeId(resolvedSessionId);
 
       let line = `Ingest ${result.status}: ${result.nodesIngested ?? 0} nodes stored for project:${result.projectId}.`;
+
+      // A merged seed is stored too, inside an existing node: name it, or
+      // "0 nodes stored" reads as a silent drop.
+      if (result.merged) {
+        line += `\n${result.merged} merged into existing nodes (similarity >= 0.92): ${result.mergedInto?.join(", ") ?? "ids unavailable"}`;
+      }
 
       // Surface DCP warnings from gateway validator
       if (result.dcpWarnings?.length) {

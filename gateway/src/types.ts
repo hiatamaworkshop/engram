@@ -96,6 +96,7 @@ export interface IngestResponse {
   projectId?: string;
   nodesIngested?: number;
   merged?: number;
+  mergedInto?: string[];    // ids of the existing nodes the merged seeds landed in
   dcpWarnings?: string[];   // DCP validation warnings (Phase 1: advisory)
   schemaHint?: string;      // Interactive Schema: abbreviated or expanded hint for next push
 }
