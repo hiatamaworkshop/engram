@@ -63,7 +63,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 | `output-router.ts` | executor の結果を、宣言された出力先（hotmemo・engram・log など）へ送る |
 | `subsystem-fifo.ts` | executor の結果を 1 行ずつ溜めるリングバッファ。hotmemo には未表示の分だけ出す |
 | `mycelium-sink.ts` | mycelium の結果から点ごとの分類を取り出し、gateway の `/mycelium/report` に送る |
-| `mycelium-cache.ts` | 元のコレクションが変わっていなければ、mycelium の実行を飛ばす。実行は `ENGRAM_PROJECT_ID` のプロジェクトに絞る（`scopeToProject`）。実行の後に、そのプロジェクトの点の数（meta のノードを除く）を meta のノードに書き、次の判定で比べる。survivor のノードは書かない。当たったときの survivor の数は、元の点の `myceliumMetrics.lastClass`（mycelium-sink が書く）から数える |
+| `mycelium-cache.ts` | プロジェクトの点の数が前回と同じなら、mycelium の実行を飛ばす（点の数を変えない中身の書き換え、たとえば gateway の dedup merge には気づかない）。実行は `ENGRAM_PROJECT_ID` のプロジェクトに絞る（`scopeToProject`）。実行の後に、そのプロジェクトの点の数（meta のノードを除く）を meta のノードに書き、次の判定で比べる。survivor のノードは書かない。当たったときの survivor の数は、元の点の `myceliumMetrics.lastClass`（mycelium-sink が書く）から数える。`lastClass` は消されないので、この数は直前の実行だけでなく過去の実行の分も含む |
 
 ### 記録と探索（`record/`）
 | ファイル | 役割 |

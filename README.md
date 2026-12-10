@@ -45,7 +45,7 @@ Persistent memory with metabolic lifecycle, real-time behavior monitoring, and p
 
 | Component | Role | Resource |
 |-----------|------|----------|
-| **Gateway** | HTTP API, embedding (all-MiniLM-L6-v2, 384d), Digestor, MCP endpoint | ~230 MB RAM |
+| **Gateway** | HTTP API, embedding (all-MiniLM-L6-v2, 384d, in a worker thread), Digestor, MCP endpoint | ~230 MB RAM |
 | **Qdrant** | Vector search, payload storage, persistent volume | ~200 MB RAM |
 
 ## Quick Start
@@ -112,7 +112,7 @@ cp hooks/engram-git-commit.sh hooks/engram-session-recall.sh ~/.claude/hooks/
 }
 ```
 
-Each MCP server instance writes a discovery file (`~/.engram/receptor.<pid>.port`). Hook scripts fan out to all active instances in parallel. Stale discovery files are auto-cleaned on failed delivery.
+Each MCP server instance writes a discovery file (`~/.engram/receptor.<pid>.port`). Hook scripts fan out to all active instances in parallel. A hook deletes a discovery file only when the connection is refused (nothing listens on that port any more); a timeout leaves it in place. The primary instance checks its own file every 5 seconds and rewrites it if it is missing.
 
 ### 4. Add CLAUDE.md instructions
 
@@ -271,9 +271,19 @@ Inactive projects hibernate (TTL frozen). Expired/demoted nodes are emitted to a
 | `ENGRAM_USER_ID` | `"default"` | User identifier |
 | `RECEPTOR_PORT` | `3101` | Receptor HTTP listener port |
 | `ENGRAM_WATCH` | on | `off`, `0` or `false` keeps the receptor watch from starting at launch |
-| `QDRANT_URL` | `http://localhost:6333` | Qdrant connection (gateway + receptor) |
+| `QDRANT_URL` | `http://localhost:6333` | Qdrant connection for the receptor (the gateway has its own, below) |
 | `ENGRAM_MODEL` | `"unknown"` | Model identifier for persona origin tracking |
 | `ENGRAM_DATA_DIR` | MCP server root | Data directory for personas, session points, learn data |
+| `ENGRAM_FACADE_URL` | unset | Sphere Facade URL for experience export; overrides `facadeUrl` in `project-meta.json` |
+
+The gateway container reads its own variables; defaults come from `gateway/gateway.config.json`:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `PORT` | `3100` | Gateway HTTP port |
+| `QDRANT_URL` | `http://localhost:6333` | Qdrant connection |
+| `QDRANT_COLLECTION` | `engram` | Qdrant collection name |
+| `DIGESTOR_INTERVAL_MS` | `600000` | Digestor batch interval |
 
 ### Gateway Endpoints
 
@@ -289,6 +299,10 @@ Inactive projects hibernate (TTL frozen). Expired/demoted nodes are emitted to a
 | GET | `/scan/:projectId` | List nodes (?tag, ?status, ?sort) |
 | GET | `/status` | Store statistics |
 | GET | `/health` | Health check |
+| POST | `/mycelium/report` | Per-node classification from a mycelium run (written by the receptor) |
+| GET | `/recall-log` | Recall score distribution and weakest queries (?worst) |
+| GET | `/dedup-log` | Dedup score distribution and closest calls (?limit) |
+| GET | `/digest-log` | Recent deaths, demotions and promotions (?recent) |
 | GET | `/schemas` | List all registered DCP schema IDs |
 | GET | `/schemas/:id` | Full schema definition by ID |
 

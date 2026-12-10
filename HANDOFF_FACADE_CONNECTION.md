@@ -118,7 +118,7 @@ engram (sphere-shaper) が ExperienceCapsule 形式に成型済みで送るこ�
 
 ### 1. sphere-shaper: ExperienceCapsule 変換 + HTTP push
 
-**ファイル:** `mcp-server/src/receptor/sphere-shaper.ts`
+**ファイル:** `mcp-server/src/receptor/experience/sphere-shaper.ts`
 
 現状: `writeSpherePayload()` が `sphere-ready.jsonl` にファイル出力。
 変更: facadeUrl があれば HTTP push に切り替え。
@@ -138,7 +138,7 @@ SpherePayload (enriched centroid)
 
 ### 2. future-probe: Facade lookup 追加
 
-**ファイル:** `mcp-server/src/receptor/future-probe.ts`
+**ファイル:** `mcp-server/src/receptor/record/future-probe.ts`
 
 現状: `executeSearch()` が Qdrant (action_log + engram) のみ検索。
 変更: facadeUrl があれば Sphere 検索結果もマージ。

@@ -45,7 +45,7 @@ Persistent memory with metabolic lifecycle, real-time behavior monitoring, and p
 
 | Component | Role | Resource |
 |-----------|------|----------|
-| **Gateway** | HTTP API, embedding (all-MiniLM-L6-v2, 384d), Digestor, MCP endpoint | ~230 MB RAM |
+| **Gateway** | HTTP API, embedding (all-MiniLM-L6-v2, 384d, in a worker thread), Digestor, MCP endpoint | ~230 MB RAM |
 | **Qdrant** | Vector search, payload storage, persistent volume | ~200 MB RAM |
 
 ## Quick Start
@@ -84,6 +84,8 @@ Hooks forward agent events to the Receptor for real-time behavior monitoring. Co
 ```bash
 mkdir -p ~/.claude/hooks
 cp hooks/engram-receptor-hook.sh hooks/engram-turn-hook.sh ~/.claude/hooks/
+# Optional: git commit hook and session recall on startup
+cp hooks/engram-git-commit.sh hooks/engram-session-recall.sh ~/.claude/hooks/
 ```
 
 ```jsonc
@@ -96,12 +98,21 @@ cp hooks/engram-receptor-hook.sh hooks/engram-turn-hook.sh ~/.claude/hooks/
     "PostToolUse": [{
       "matcher": ".*",
       "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/engram-receptor-hook.sh", "timeout": 2 }]
+    }],
+    // Failed tool calls (non-zero exit, missing file) arrive only here, never on PostToolUse
+    "PostToolUseFailure": [{
+      "matcher": ".*",
+      "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/engram-receptor-hook.sh", "timeout": 2 }]
+    }],
+    "Stop": [{
+      "matcher": "",
+      "hooks": [{ "type": "command", "command": "ENGRAM_TURN_TYPE=stop bash ~/.claude/hooks/engram-turn-hook.sh", "timeout": 2 }]
     }]
   }
 }
 ```
 
-Each MCP server instance writes a discovery file (`~/.engram/receptor.<pid>.port`). Hook scripts fan out to all active instances in parallel. Stale discovery files are auto-cleaned on failed delivery.
+Each MCP server instance writes a discovery file (`~/.engram/receptor.<pid>.port`). Hook scripts fan out to all active instances in parallel. A hook deletes a discovery file only when the connection is refused (nothing listens on that port any more); a timeout leaves it in place. The primary instance checks its own file every 5 seconds and rewrites it if it is missing.
 
 ### 4. Add CLAUDE.md instructions
 
@@ -157,7 +168,7 @@ DCP-native push (recommended):
 
 Why: AI-to-AI communication is 90%+ of engram traffic. Natural language adds token cost, context pollution, and translation error accumulation for no benefit when the consumer is an LLM. DCP cuts total system cost by an order of magnitude.
 
-The gateway holds a schema registry (`gateway/schemas/`). Schema versioning replaces field extension — new schema IDs, never variable-length fields. See [DATA_COST_PROTOCOL.md](docs/DATA_COST_PROTOCOL.md).
+The gateway holds a schema registry (`gateway/schemas/`). Schema versioning replaces field extension — new schema IDs, never variable-length fields. See [dcp-docs](https://github.com/hiatamaworkshop/dcp-docs).
 
 ## Receptor
 
@@ -202,15 +213,15 @@ No linear extrapolation in embedding space — non-linearity makes projected pos
 
 ### Shadow Index — Blind Spot Detection
 
-Pre-neuron monitor that tracks which knowledge areas the agent hasn't revisited. Multi-index HeatNodes with staleness detection surface "you haven't looked at X in a while" alerts via Hot Memo. See [SHADOW_INDEX_DESIGN.md](docs/SHADOW_INDEX_DESIGN.md).
+Pre-neuron monitor that tracks which knowledge areas the agent hasn't revisited. Multi-index HeatNodes with staleness detection surface "you haven't looked at X in a while" alerts via Hot Memo. See [SHADOW_INDEX_DESIGN.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/SHADOW_INDEX_DESIGN.md).
 
 ### Persona System — Perceptual Lens Distillation
 
-Successful sessions export a Persona: a statistical fingerprint of emotion baselines, field adjustments, and pattern distributions. On next session start, the receptor loads the prior persona to calibrate from — no cold start. Personas are model-aware (`origin.model`) and profile-versioned (`origin.profileHash`). See [PERSONA_DESIGN.md](docs/PERSONA_DESIGN.md).
+Successful sessions export a Persona: a statistical fingerprint of emotion baselines, field adjustments, and pattern distributions. On next session start, the receptor loads the prior persona to calibrate from — no cold start. Personas are model-aware (`origin.model`) and profile-versioned (`origin.profileHash`).
 
 ### Prior Block — Experience Arc Injection
 
-On session start, the Prior Block injects the previous session's behavioral arc: emotion trajectory, hot paths, method rankings, and learned deltas. The agent starts with context about where it left off — not just calibration (Persona), but narrative continuity. Combined with Persona as an Experience Package. See [PERSONA_LOADING_SYSTEM.md](docs/PERSONA_LOADING_SYSTEM.md).
+On session start, the Prior Block injects the previous session's behavioral arc: emotion trajectory, hot paths, method rankings, and learned deltas. The agent starts with context about where it left off — not just calibration (Persona), but narrative continuity. Combined with Persona as an Experience Package. See [PERSONA_LOADING_SYSTEM.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/PERSONA_LOADING_SYSTEM.md).
 
 ### Learn Mode — Adaptive Sensitivity Tuning
 
@@ -218,7 +229,7 @@ Opt-in mode (`engram_watch start` with `learn: true`) that records which recepto
 
 ### Sphere Shaping — Data Export Pipeline
 
-Experience capsules (behavioral patterns + emotion averages + linked knowledge) are exported to the [Sphere](https://github.com/hiatamaworkshop) federation pipeline. Individual experience, metabolically filtered, becomes collective intelligence. See [SPHERE_FEDERATION.md](docs/SPHERE_FEDERATION.md).
+Experience capsules (behavioral patterns + emotion averages + linked knowledge) are exported to the [Sphere](https://github.com/hiatamaworkshop) federation pipeline. Individual experience, metabolically filtered, becomes collective intelligence. See [SPHERE_FEDERATION.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/SPHERE_FEDERATION.md).
 
 ## Node Lifecycle
 
@@ -256,7 +267,7 @@ The Digestor adapts to project activity. Node density (nodes/hour) derived from 
 | ~3 nodes/h | 1.0× base | Baseline |
 | > 10 nodes/h | 2.0–3.0× base | Cull information flood |
 
-Inactive projects hibernate (TTL frozen). Expired/demoted nodes are emitted to a sink for visibility. See [METABOLISM_EVOLUTION.md](docs/METABOLISM_EVOLUTION.md).
+Inactive projects hibernate (TTL frozen). Expired/demoted nodes are emitted to a sink for visibility. See [METABOLISM_EVOLUTION.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/METABOLISM_EVOLUTION.md).
 
 ## Configuration
 
@@ -269,9 +280,19 @@ Inactive projects hibernate (TTL frozen). Expired/demoted nodes are emitted to a
 | `ENGRAM_USER_ID` | `"default"` | User identifier |
 | `RECEPTOR_PORT` | `3101` | Receptor HTTP listener port |
 | `ENGRAM_WATCH` | on | `off`, `0` or `false` keeps the receptor watch from starting at launch |
-| `QDRANT_URL` | `http://localhost:6333` | Qdrant connection (gateway + receptor) |
+| `QDRANT_URL` | `http://localhost:6333` | Qdrant connection for the receptor (the gateway has its own, below) |
 | `ENGRAM_MODEL` | `"unknown"` | Model identifier for persona origin tracking |
 | `ENGRAM_DATA_DIR` | MCP server root | Data directory for personas, session points, learn data |
+| `ENGRAM_FACADE_URL` | unset | Sphere Facade URL for experience export; overrides `facadeUrl` in `project-meta.json` |
+
+The gateway container reads its own variables; defaults come from `gateway/gateway.config.json`:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `PORT` | `3100` | Gateway HTTP port |
+| `QDRANT_URL` | `http://localhost:6333` | Qdrant connection |
+| `QDRANT_COLLECTION` | `engram` | Qdrant collection name |
+| `DIGESTOR_INTERVAL_MS` | `600000` | Digestor batch interval |
 
 ### Gateway Endpoints
 
@@ -287,6 +308,12 @@ Inactive projects hibernate (TTL frozen). Expired/demoted nodes are emitted to a
 | GET | `/scan/:projectId` | List nodes (?tag, ?status, ?sort) |
 | GET | `/status` | Store statistics |
 | GET | `/health` | Health check |
+| GET | `/schemas` | List all registered DCP schema IDs |
+| GET | `/schemas/:id` | Full schema definition by ID |
+| POST | `/mycelium/report` | Per-node classification from a mycelium run (written by the receptor) |
+| GET | `/recall-log` | Recall score distribution and weakest queries (?worst) |
+| GET | `/dedup-log` | Dedup score distribution and closest calls (?limit) |
+| GET | `/digest-log` | Recent deaths, demotions and promotions (?recent) |
 
 ## Development
 
@@ -316,7 +343,7 @@ If it reaches `fixed` status through natural use, it persists — but even fixed
 Forgetting is the feature. Other tools accumulate everything forever. Engram lets unused knowledge die. And beyond memory, engram observes behavior, predicts needs, and shapes experience into reusable knowledge — other memory servers are just key-value stores with extra steps.
 
 **What is Sphere federation?**
-Sphere is a global knowledge ecosystem. Engram's metabolically-filtered, anonymized behavioral data can feed into Sphere, where it becomes collective intelligence accessible to all agents. See [SPHERE_FEDERATION.md](docs/SPHERE_FEDERATION.md).
+Sphere is a global knowledge ecosystem. Engram's metabolically-filtered, anonymized behavioral data can feed into Sphere, where it becomes collective intelligence accessible to all agents. See [SPHERE_FEDERATION.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/SPHERE_FEDERATION.md).
 
 ## License
 
