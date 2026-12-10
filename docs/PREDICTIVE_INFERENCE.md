@@ -280,7 +280,7 @@ slow「設計先行型」+ fast「長い沈黙」
 開発者がオンデマンドで calibrate.ts を実行し、δ を receptor-learned.json に反映する。
 
 ```
-npx tsx src/receptor/calibrate.ts [--dry-run] [--merge | --fresh]
+npx tsx src/receptor/dev/calibrate.ts [--dry-run] [--merge | --fresh]
 ```
 
 - `--fresh`: δ をゼロから再計算（デフォルト、現行動作）

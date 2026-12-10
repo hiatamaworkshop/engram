@@ -28,7 +28,7 @@ receptor trigger (感情ベクトル)
 ### Step 1: executor-services.json にサービス定義を追加
 
 ```jsonc
-// mcp-server/src/receptor/executor-services.json
+// mcp-server/src/receptor/dispatch/executor-services.json
 {
   "services": [
     {
@@ -37,7 +37,7 @@ receptor trigger (感情ベクトル)
       "server": {
         "command": "node",
         "args": ["dist/server.js"],
-        "cwd": "../../../../mycelium_universal",
+        "cwd": "../../../../../mycelium_universal",
         "env": {
           "SOURCE_QDRANT_URL": "http://localhost:6333",
           "SOURCE_COLLECTIONS": "engram"
@@ -54,7 +54,7 @@ receptor trigger (感情ベクトル)
 | `type` | `"mcp"` (MCP server), `"shell"`, `"http"` は将来 |
 | `server.command` | 起動コマンド |
 | `server.args` | 引数 |
-| `server.cwd` | 作業ディレクトリ。**`dist/receptor/` からの相対パス** (gotcha) |
+| `server.cwd` | 作業ディレクトリ。**`dist/receptor/dispatch/` からの相対パス** (gotcha) |
 | `server.env` | 環境変数 (optional) |
 
 `service-loader.ts` が起動時に読み込み `registerExecutor()` を呼ぶ。
@@ -62,7 +62,7 @@ receptor trigger (感情ベクトル)
 ### Step 2: receptor-rules.json にメソッド定義を追加
 
 ```jsonc
-// mcp-server/src/receptor/receptor-rules.json
+// mcp-server/src/receptor/dispatch/receptor-rules.json
 {
   "id": "mycelium_filter",
   "type": "knowledge_filter",
@@ -184,14 +184,14 @@ engram   | pull   | 2026-03-16 14:35:12 | 3 results
 
 ## 6. cwd の gotcha
 
-`executor-services.json` の `server.cwd` は **runtime の `dist/receptor/` からの相対パス**。
+`executor-services.json` の `server.cwd` は **runtime の `dist/receptor/dispatch/` からの相対パス**。
 
 ```
-dist/receptor/executor-services.json  ← ここが起点
-  ../../../../mycelium_universal      ← DockerFiles/mycelium_universal
+dist/receptor/dispatch/executor-services.json  ← ここが起点
+  ../../../../../mycelium_universal     ← DockerFiles/mycelium_universal
 ```
 
-`src/receptor/` ではない。`import.meta.url` が `dist/` を指すため。
+`src/receptor/dispatch/` と深さは同じだが、起点は `dist/` 側。`import.meta.url` が `dist/` を指すため。
 
 ---
 

@@ -791,7 +791,7 @@ callMcpTool(serverDef, toolName, args)
 **接続プール**: `Map<serverKey, PoolEntry>` — key は `command|args|resolvedCwd`。
 1 つの MCP サーバープロセスが複数ツールを提供する場合、接続は共有される。
 
-**cwd 解決**: `configDir()` = `dirname(fileURLToPath(import.meta.url))` = ランタイム時 `dist/receptor/`。
+**cwd 解決**: `configDir()` = `dirname(fileURLToPath(import.meta.url))` = ランタイム時 `dist/receptor/dispatch/`。
 executor-services.json の `cwd` はこのディレクトリからの相対パス。
 
 **shutdown**: `closeAllMcpClients()` で全プール接続を一括切断（プロセス終了時に呼ぶ）。
@@ -836,9 +836,8 @@ executor-services.json
 4. 結果を `pushAutoResult("[receptor → toolName] agentState | result")` で hotmemo に注入
 5. 起動ログ: `[service-loader] registered: echo_ping (mcp → node)`
 
-**cwd パスの注意**: `cwd` は `dist/receptor/` からの相対パス。
-`../../receptor-echo` では `mcp-server/receptor-echo` に解決されてしまう。
-`DockerFiles/receptor-echo` に到達するには `../../../../receptor-echo` が正しい。
+**cwd パスの注意**: `cwd` は `dist/receptor/dispatch/` からの相対パス。
+`DockerFiles/receptor-echo` に到達するには `../../../../../receptor-echo` が正しい。
 
 ---
 
@@ -940,7 +939,7 @@ A gate (flow) の不可侵性も維持 — flow は δ 対象外。
 開発者がオンデマンドで実行し、δ を receptor-learned.json に反映する。
 
 ```
-npx tsx src/receptor/calibrate.ts [--dry-run] [--merge | --fresh]
+npx tsx src/receptor/dev/calibrate.ts [--dry-run] [--merge | --fresh]
 ```
 
 - `--fresh`: δ をゼロから再計算（デフォルト、現行動作）

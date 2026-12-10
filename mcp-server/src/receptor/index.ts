@@ -8,28 +8,28 @@
 
 import type { NormalizedEvent, ReceptorState, EmotionVector, EmotionAxis, FireSignal, AgentState } from "./types.js";
 import { ZERO_EMOTION } from "./types.js";
-import { normalize, type RawHookEvent } from "./normalizer.js";
-import { PathHeatmap } from "./heatmap.js";
-import { Commander } from "./commander.js";
+import { normalize, type RawHookEvent } from "./ingest/normalizer.js";
+import { PathHeatmap } from "./sense/heatmap.js";
+import { Commander } from "./sense/commander.js";
 import {
   EmotionAccumulator, computeImpulse, generateSignals, resetHoldState,
   formatSignals, getHoldSummary,
-} from "./emotion.js";
-import { AmbientEstimator } from "./ambient.js";
-import { MetaNeuron } from "./meta.js";
-import { recordForLabel, recordDirectives, sampleForLabel, clearLabelSampler } from "./labels.js";
-import { matchDirectives } from "./intent.js";
+} from "./sense/emotion.js";
+import { AmbientEstimator } from "./sense/ambient.js";
+import { MetaNeuron } from "./sense/meta.js";
+import { recordForLabel, recordDirectives, sampleForLabel, clearLabelSampler } from "./record/labels.js";
+import { matchDirectives } from "./ingest/intent.js";
 import {
   onDispatch, onFireSignals, formatRecommendations, drainRecommendations, drainRecommendationsDcp, drainAutoQueue,
   type ScoredMethod,
-} from "./passive.js";
+} from "./dispatch/passive.js";
 import { detectStaleness } from "../pre-neuron/staleness-detector.js";
 import { formatPreNeuronStatus } from "../pre-neuron/index.js";
-import { stopReceptorHttp } from "./http.js";
-import { applyLearnedDelta } from "./learn.js";
-import { effectiveDelta } from "./delta.js";
-import { buildPackage, savePackage, loadPackage } from "./experience-package.js";
-import { observeEvent as observeAdoption, closeAdoption, clearAdoption } from "./adoption.js";
+import { stopReceptorHttp } from "./ingest/http.js";
+import { applyLearnedDelta } from "./sense/learn.js";
+import { effectiveDelta } from "./sense/delta.js";
+import { buildPackage, savePackage, loadPackage } from "./experience/experience-package.js";
+import { observeEvent as observeAdoption, closeAdoption, clearAdoption } from "./record/adoption.js";
 
 // ---- Singleton state ----
 
@@ -86,36 +86,36 @@ export interface ExecutorContext {
 }
 
 // Re-export registry API so callers can register executors via receptor/index
-export { registerExecutor, registeredTools } from "./registry.js";
-export { loadExternalServices } from "./service-loader.js";
-export { routeOutput, registerSink } from "./output-router.js";
+export { registerExecutor, registeredTools } from "./dispatch/registry.js";
+export { loadExternalServices } from "./dispatch/service-loader.js";
+export { routeOutput, registerSink } from "./dispatch/output-router.js";
 export {
   formatSubsystemResults, allSubsystemResults, subsystemCount, clearSubsystem,
-} from "./subsystem-fifo.js";
-import { registerExecutor as _regExec, resolveAndExecute } from "./registry.js";
-import { routeOutput as _routeOut, type OutputConfig } from "./output-router.js";
-import { formatSubsystemResults as _fmtSub, formatSubsystemDcp, clearSubsystem } from "./subsystem-fifo.js";
-import { recordAction, clearActionLogger, type ActionSnapshot } from "./action-logger.js";
-import { buildQuery, buildEnrichedCentroid, executeSearch, formatResults, clearFutureProbe, type ProbeContext } from "./future-probe.js";
-import { exportEnrichedCentroid, exportPersona, setProjectMeta, getProjectMeta } from "./sphere-shaper.js";
+} from "./dispatch/subsystem-fifo.js";
+import { registerExecutor as _regExec, resolveAndExecute } from "./dispatch/registry.js";
+import { routeOutput as _routeOut, type OutputConfig } from "./dispatch/output-router.js";
+import { formatSubsystemResults as _fmtSub, formatSubsystemDcp, clearSubsystem } from "./dispatch/subsystem-fifo.js";
+import { recordAction, clearActionLogger, type ActionSnapshot } from "./record/action-logger.js";
+import { buildQuery, buildEnrichedCentroid, executeSearch, formatResults, clearFutureProbe, type ProbeContext } from "./record/future-probe.js";
+import { exportEnrichedCentroid, exportPersona, setProjectMeta, getProjectMeta } from "./experience/sphere-shaper.js";
 import {
   captureSnapshot as personaCaptureSnapshot,
   finalizeSession as personaFinalizeSession,
   clearPersonaState, snapshotCount as personaSnapshotCount,
   getSnapshots as personaGetSnapshots,
-} from "./persona-snapshot.js";
+} from "./experience/persona-snapshot.js";
 import {
   loadPrior, readPriorPersona, applyPriorPersona, applyLens, validatePersonaCompat,
   loadSessionPoints, loadWeightSnapshot, summarizeSessionArc, summarizeWeights,
   loadHeatmapSnapshot, loadCommanderCounts, saveCommanderCounts,
   buildPriorBlock, formatPriorBlock,
   type PriorResult, type SwapResult, type CompatResult,
-} from "./persona-prior.js";
+} from "./experience/persona-prior.js";
 import {
   updateWorkTime, recordSessionPoints, clearSessionPoints, stopSessionPoints,
   sessionPointCount, setLastPushNodeId, getWorkTimeMs,
   recordEngramWeights, weightEntryCount, flushWeightSnapshot, getDebugSnapshot,
-} from "./session-point.js";
+} from "./experience/session-point.js";
 import type { ProjectMeta } from "./types.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -124,7 +124,7 @@ import { RECEPTOR_OUTPUT_DIR } from "./data-dir.js";
 // ---- Load project metadata for Sphere Facade routing ----
 
 try {
-  const metaPath = path.join(import.meta.dirname!, "project-meta.json");
+  const metaPath = path.join(import.meta.dirname!, "experience", "project-meta.json");
   const raw = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as ProjectMeta & { $schema?: string };
   setProjectMeta({
     techStack: raw.techStack ?? [],
@@ -301,7 +301,7 @@ export function recordTurn(type: "user" | "agent"): void {
 // ---- Lens swap API ----
 
 /** Validate a persona's compatibility without applying it. */
-export function validateLens(persona: import("./persona-snapshot.js").Persona): CompatResult {
+export function validateLens(persona: import("./experience/persona-snapshot.js").Persona): CompatResult {
   return validatePersonaCompat(persona);
 }
 
@@ -310,7 +310,7 @@ export function validateLens(persona: import("./persona-snapshot.js").Persona): 
  * re-seeds from new persona. No blending.
  * Returns SwapResult with applied status and any warnings.
  */
-export function swapLens(persona: import("./persona-snapshot.js").Persona): SwapResult {
+export function swapLens(persona: import("./experience/persona-snapshot.js").Persona): SwapResult {
   if (!_watching) {
     return { applied: false, reason: "Receptor not watching" };
   }
@@ -363,9 +363,9 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
     const pkg = (wantPersona || wantPrior) ? loadPackage() : null;
     const priorPersona = wantPersona
       ? (pkg
-        ? { persona: pkg.persona, source: "experience-package.json" } as import("./persona-prior.js").ReadPriorResult
+        ? { persona: pkg.persona, source: "experience-package.json" } as import("./experience/persona-prior.js").ReadPriorResult
         : readPriorPersona())
-      : { persona: null, source: "disabled" } as import("./persona-prior.js").ReadPriorResult;
+      : { persona: null, source: "disabled" } as import("./experience/persona-prior.js").ReadPriorResult;
     const priorPoints = (wantPrior && !pkg) ? loadSessionPoints() : null;
     const priorWeights = (wantPrior && !pkg) ? loadWeightSnapshot() : null;
     const priorHotPaths = (wantPrior && !pkg) ? loadHeatmapSnapshot() : null;
@@ -459,7 +459,7 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
 
     // Persona snapshot: finalize session and conditionally export
     let personaMsg = "";
-    let finalizedPersona: import("./persona-snapshot.js").Persona | null = null;
+    let finalizedPersona: import("./experience/persona-snapshot.js").Persona | null = null;
     if (_personaMode || _priorBlockMode) {
       try {
         const model = process.env.ENGRAM_MODEL || undefined;

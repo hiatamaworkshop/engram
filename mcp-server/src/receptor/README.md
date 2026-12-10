@@ -2,7 +2,7 @@
 
 receptor は MCP サーバーの中で動く、エージェントの行動の観測器。Claude Code の hook からツール呼び出しとターンの境目を受け取り、感情の軸に積み上げ、閾値を超えたら発火して、hotmemo やログに提案を出す。動作原理は `docs/RECEPTOR_ARCHITECTURE.md`（`docs/` は gitignore 対象で、新しい文書はローカルにだけある。この文書は以前から git に入っている）。
 
-ファイルは平らに並んでいる。下の分類は役割で分けたもので、ディレクトリの分割（roadmap の C9）は、この地図を見てから決める。
+ファイルは役割ごとのディレクトリに分けてある（roadmap の C9）。下の分類の見出しの括弧の中がディレクトリ。`index.ts`・`types.ts`・`data-dir.ts` だけが `receptor/` の直下にある。テストは対象のファイルと同じディレクトリに置く。
 
 ## 流れ
 
@@ -20,14 +20,14 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 
 ## ファイル
 
-### 状態と中継
+### 状態と中継（直下）
 | ファイル | 役割 |
 |---|---|
 | `index.ts` | 入口。watch の状態とモジュール大域の状態をすべて持ち、イベントを各層へ中継する。外から使う API のほとんどはここから出る（857 行） |
 | `types.ts` | receptor の共有型。engram 本体（`../types.ts`）はここを import しない |
 | `data-dir.ts` | 実行時の出力先 `receptor-output/` を決める唯一の場所。`ENGRAM_DATA_DIR` で上書きできる |
 
-### 観測の入口
+### 観測の入口（`ingest/`）
 | ファイル | 役割 |
 |---|---|
 | `http.ts` | localhost の HTTP 受け口（`/receptor`・`/turn`・`/debug`）。ポートを取れた主インスタンスだけが portfile を書き、消えたら書き直す |
@@ -36,7 +36,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 | `intent.ts` | 利用者の発話から指示の語（stop・continue など）を規則で拾う。埋め込みは使わない |
 | `intent-lexicon.json` | `intent.ts` の語彙。英語の正規の語と、他の言語の訳 |
 
-### 感情と判定（A: 流れ / B: 感情 / C: メタ）
+### 感情と判定（`sense/`。A: 流れ / B: 感情 / C: メタ）
 | ファイル | 役割 |
 |---|---|
 | `commander.ts` | A。時間窓の中のツール呼び出しを数え、パターン（探索・実装・試行錯誤など）に分ける |
@@ -51,7 +51,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 | `receptor-calibrated.json` | calibrated の補正値。`calibrate.ts` が書き、コミットする |
 | `learn.ts` | 発火の頻度から learned の補正を学ぶ（LLM を使わない）。`engram_watch start` の `learn: true` で有効 |
 
-### 発火と出力
+### 発火と出力（`dispatch/`）
 | ファイル | 役割 |
 |---|---|
 | `passive.ts` | `FireSignal[]` を受け、`receptor-rules.json` の method を採点し、method の `mode`（`auto` は自動実行・`notify` は提案として溜める・`background`）で振り分ける |
@@ -65,7 +65,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 | `mycelium-sink.ts` | mycelium の結果から点ごとの分類を取り出し、gateway の `/mycelium/report` に送る |
 | `mycelium-cache.ts` | 元のコレクションが変わっていなければ、前回の mycelium の結果を engram のノードから再利用する |
 
-### 記録と探索
+### 記録と探索（`record/`）
 | ファイル | 役割 |
 |---|---|
 | `action-logger.ts` | 状態の遷移などの要点を、意味のラベルとして埋め込み、Qdrant の `action_log` に書く |
@@ -73,7 +73,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 | `adoption.ts` | 出した提案を、次の K 個のツール呼び出しでエージェントが使ったかを判定し、JSONL に記録する（学習には使わない） |
 | `labels.ts` | 発火した窓を標本として残す。人が後で `label.ts` で誤差の向きを付ける |
 
-### セッションをまたぐ体験
+### セッションをまたぐ体験（`experience/`）
 | ファイル | 役割 |
 |---|---|
 | `session-point.ts` | すべての発火を SessionPoint として記録する（良いものも悪いものも） |
@@ -84,12 +84,12 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 | `sphere-capsule.ts` | Sphere の提出形式の型（sphere-original からの写し） |
 | `project-meta.json` | Sphere への振り分けに使うプロジェクトの情報（techStack・domain・facadeUrl） |
 
-### 開発用の道具（MCP サーバーは読み込まない）
+### 開発用の道具（`dev/`。MCP サーバーは読み込まない）
 | ファイル | 役割 |
 |---|---|
-| `calibrate.ts` | `calibration-scenarios.json` を感情エンジンに通し、calibrated の補正値を計算する。`npx tsx src/receptor/calibrate.ts` |
+| `calibrate.ts` | `calibration-scenarios.json` を感情エンジンに通し、calibrated の補正値を計算する。`npx tsx src/receptor/dev/calibrate.ts` |
 | `calibration-scenarios.json` | 較正のシナリオと期待値 |
-| `simulate.ts` | 時刻を進めながら合成イベントを流すシミュレーター。`npx tsx src/receptor/simulate.ts [scenario]` |
+| `simulate.ts` | 時刻を進めながら合成イベントを流すシミュレーター。`npx tsx src/receptor/dev/simulate.ts [scenario]` |
 | `simulate-env.ts` | シミュレーターを本番から切り離す。ネットワークを塞ぎ、データを一時ディレクトリに向ける。`ENGRAM_SIM_LIVE=1` で切り離さない |
 | `label.ts` | `labels.ts` の標本に人がラベルを付ける CLI |
 | `test-probe.ts` | future-probe から sphere-shaper までを手で確かめるスクリプト。Qdrant と gateway が要る |
@@ -101,31 +101,32 @@ receptor の外から import しているのは次の 3 ファイルだけ。
 | 使う側 | receptor のファイル | 使うもの |
 |---|---|---|
 | `src/index.ts` | `index.ts` | `setWatch`・`formatState`・`registerExecutor`・`loadExternalServices`・`routeOutput`・`registerSink`・`setLastPushNodeId`・`recordEngramWeights` |
-| `src/index.ts` | `http.ts` | `startReceptorHttp`・`isReceptorPrimary`・`stopReceptorHttp` |
-| `src/index.ts` | `mcp-executor.ts` | `closeAllMcpClients` |
-| `src/index.ts` | `output-router.ts` | 型 `OutputConfig` |
+| `src/index.ts` | `ingest/http.ts` | `startReceptorHttp`・`isReceptorPrimary`・`stopReceptorHttp` |
+| `src/index.ts` | `dispatch/mcp-executor.ts` | `closeAllMcpClients` |
+| `src/index.ts` | `dispatch/output-router.ts` | 型 `OutputConfig` |
 | `src/hot-memo.ts` | `index.ts` | `drainRecommendationsDcp`・`formatSubsystemDcp` |
-| `src/hot-memo.ts` | `adoption.ts` | `setDeliveryCarrier` |
-| `src/pre-neuron/staleness-detector.ts` | `types.ts`・`heatmap.ts`・`shadow-index-config.ts` | 型 `HeatNode`・`AgentState`・`PathHeatmap`、`shadowIndexConfig` |
+| `src/hot-memo.ts` | `record/adoption.ts` | `setDeliveryCarrier` |
+| `src/pre-neuron/staleness-detector.ts` | `types.ts`・`sense/heatmap.ts`・`sense/shadow-index-config.ts` | 型 `HeatNode`・`AgentState`・`PathHeatmap`、`shadowIndexConfig` |
 
 ## 依存の向き
 
 - receptor から外へは、`index.ts` が pre-neuron を 2 つ import するだけ（`detectStaleness`・`formatPreNeuronStatus`）。
 - pre-neuron は receptor を import し返す（上の表）。receptor と pre-neuron は互いに依存している。
-- receptor の中の循環：`index.ts` ⇄ `http.ts`（`index.ts` は `stopReceptorHttp` を、`http.ts` は `ingestEvent` などを使う）。`registry.ts` → `index.ts` は型だけ。
+- receptor の中の循環：`index.ts` ⇄ `ingest/http.ts`（`index.ts` は `stopReceptorHttp` を、`http.ts` は `ingestEvent` などを使う）。`dispatch/registry.ts` → `index.ts` は型だけ。
 - `index.ts` は 20 を超えるファイルを直接 import する。残りの多くは、`http.ts`・`service-loader.ts`・`emotion.ts` などを通して間接に届く。葉の側にあるのは `types.ts`・`data-dir.ts`・`profile.ts`。
 - 開発用の道具は `index.ts`・`passive.ts` などを import するが、MCP サーバーからは import されない。
 
 ## ファイルの位置に依存するもの
 
-ファイルを動かす（C9）ときに壊れるもの。
+ファイルを動かすときに壊れるもの。C9 でディレクトリに分けたとき、下のものを合わせて直した。
 
-- **`data-dir.ts`**：自分の位置から出力先を決める。`dist/receptor/` で動けば `dist/receptor-output/`、`src/receptor/` から tsx で動いても同じ `dist/receptor-output/` を指す（親が `src` かで見分ける）。
-- **`mcp-executor.ts` の `configDir()`**：自分のディレクトリを基準に、`executor-services.json` の相対 `cwd`（`../../../../mycelium_universal`）を解く。`dist/receptor/` と `src/receptor/` は深さが同じなので、どちらからでも engram の隣の `mycelium_universal` を指す。`mcp-executor.ts` と `executor-services.json` の深さが変わると、この相対パスも変わる。
-- **JSON の読み方は 2 通りある**：import された JSON（`receptor-rules.json` など 6 つ）は、tsc が `dist/receptor/` にコピーする。`fs` で `import.meta.dirname` から読む JSON は、別の誰かが import していなければコピーされない。
-  - `persona-snapshot.ts`・`session-point.ts` は `emotion-profile.json` を `fs` で読む。`profile.ts` が import しているので、コピーされて動いている。
-  - `index.ts` は `project-meta.json` を `fs` で読むが、誰も import していないので `dist/` に無い。MCP サーバーでは読み込みに失敗し、同じ `try` の中にある `ENGRAM_FACADE_URL` も効かない（2026-12-10 に確認）。
-  - `calibrate.ts` は `receptor-calibrated.json` を `src/receptor/` に書く（tsx で動かすので `src` 側）。
-- **`package.json` の `files`**：`dist/receptor/*.json` を名指しで npm に含める。JSON をサブディレクトリへ動かすと、npm のパッケージから落ちる。
-- **シミュレーター**：`simulate.ts` は最初に `simulate-env.ts` を import する。ESM は import の順に評価するので、receptor のモジュールが読み込み時に環境変数を読む前に、切り離しの設定が済む。import の順番を変えると、シミュレーターが本番の Qdrant・gateway・データに書く。
-- **hook**：`hooks/engram-receptor-hook.sh` と `engram-turn-hook.sh` は `~/.engram/receptor.<pid>.port` を読む。書くのは `http.ts`。
+- **`data-dir.ts`**：自分の位置から出力先を決める。`dist/receptor/` で動けば `dist/receptor-output/`、`src/receptor/` から tsx で動いても同じ `dist/receptor-output/` を指す（親が `src` かで見分ける）。そのため `receptor/` の直下から動かさない。
+- **`dispatch/mcp-executor.ts` の `configDir()`**：自分のディレクトリを基準に、`dispatch/executor-services.json` の相対 `cwd`（`../../../../../mycelium_universal`）を解く。`dist/receptor/dispatch/` と `src/receptor/dispatch/` は深さが同じなので、どちらからでも engram の隣の `mycelium_universal` を指す。`mcp-executor.ts` と `executor-services.json` の深さが変わると、この相対パスも変わる。
+- **JSON の読み方は 2 通りある**：import された JSON（`dispatch/receptor-rules.json` など 6 つ）は、tsc が `dist/receptor/` の同じ位置にコピーする。`fs` で `import.meta.dirname` から読む JSON は、別の誰かが import していなければコピーされない。
+  - `experience/persona-snapshot.ts`・`experience/session-point.ts` は `../sense/emotion-profile.json` を `fs` で読む。`sense/profile.ts` が import しているので、コピーされて動いている。
+  - `index.ts` は `experience/project-meta.json` を `fs` で読むが、誰も import していないので `dist/` に無い。MCP サーバーでは読み込みに失敗し、同じ `try` の中にある `ENGRAM_FACADE_URL` も効かない（2026-12-10 に確認。roadmap の C10）。
+  - `dev/calibrate.ts` は `../sense/receptor-calibrated.json` を書く（tsx で動かすので `src` 側）。
+- **`package.json` の `files`**：`dist/receptor/**/*.json` で npm に含める。
+- **シミュレーター**：`dev/simulate.ts` は最初に `dev/simulate-env.ts` を import する。ESM は import の順に評価するので、receptor のモジュールが読み込み時に環境変数を読む前に、切り離しの設定が済む。import の順番を変えると、シミュレーターが本番の Qdrant・gateway・データに書く。
+- **`ingest/http.test.ts`**：自分の位置から 4 つ上がってリポジトリの `hooks/` を見つける。
+- **hook**：`hooks/engram-receptor-hook.sh` と `engram-turn-hook.sh` は `~/.engram/receptor.<pid>.port` を読む。書くのは `ingest/http.ts`。

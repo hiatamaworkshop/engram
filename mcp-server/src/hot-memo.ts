@@ -13,7 +13,7 @@
 
 import { drainRecommendationsDcp, formatSubsystemDcp } from "./receptor/index.js";
 import { formatPreNeuronDcp } from "./pre-neuron/index.js";
-import { setDeliveryCarrier } from "./receptor/adoption.js";
+import { setDeliveryCarrier } from "./receptor/record/adoption.js";
 
 const LAYER1_TAGS = new Set(["howto", "where", "why", "gotcha"]);
 const MAX_HISTORY = 10;

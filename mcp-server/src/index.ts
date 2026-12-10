@@ -35,8 +35,8 @@ import {
 import { memoAdd, memoFormat, memoRecordRecall } from "./hot-memo.js";
 import { formatRecallDcp, formatScanDcp } from "./dcp-format.js";
 import { setWatch, formatState, registerExecutor, loadExternalServices, routeOutput, registerSink, setLastPushNodeId, recordEngramWeights } from "./receptor/index.js";
-import { startReceptorHttp, isReceptorPrimary, stopReceptorHttp } from "./receptor/http.js";
-import { closeAllMcpClients } from "./receptor/mcp-executor.js";
+import { startReceptorHttp, isReceptorPrimary, stopReceptorHttp } from "./receptor/ingest/http.js";
+import { closeAllMcpClients } from "./receptor/dispatch/mcp-executor.js";
 
 const ctx = loadContext();
 
@@ -662,7 +662,7 @@ async function main() {
           toolName: "engram_pull",
           agentState: context.agentState,
           raw: `query: "${query}"\n${lines.join("\n")}`,
-          output: method.action.output as import("./receptor/output-router.js").OutputConfig | undefined,
+          output: method.action.output as import("./receptor/dispatch/output-router.js").OutputConfig | undefined,
         });
         console.error(`[receptor] auto engram_pull: ${response.results.length} results for "${query}"`);
       }
@@ -690,7 +690,7 @@ async function main() {
         toolName: "engram_context_push",
         agentState: context.agentState,
         raw,
-        output: method.action.output as import("./receptor/output-router.js").OutputConfig | undefined,
+        output: method.action.output as import("./receptor/dispatch/output-router.js").OutputConfig | undefined,
       });
       console.error(`[receptor] engram_context_push: ${summary}`);
     },

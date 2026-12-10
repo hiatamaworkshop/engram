@@ -6,7 +6,7 @@
 
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { PathHeatmap } from "../receptor/heatmap.js";
+import { PathHeatmap } from "../receptor/sense/heatmap.js";
 import type { NormalizedEvent, IndexVector } from "../receptor/types.js";
 
 // ---- Helpers ----

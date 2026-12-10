@@ -6,9 +6,9 @@
 // Called by PathHeatmap.record() when lightweight check triggers.
 
 import type { HeatNode, AgentState } from "../receptor/types.js";
-import { shadowIndexConfig as cfg } from "../receptor/shadow-index-config.js";
+import { shadowIndexConfig as cfg } from "../receptor/sense/shadow-index-config.js";
 import { pushAlert } from "./index.js";
-import type { PathHeatmap } from "../receptor/heatmap.js";
+import type { PathHeatmap } from "../receptor/sense/heatmap.js";
 
 // ---- Signal types ----
 
