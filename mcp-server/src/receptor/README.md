@@ -1,6 +1,6 @@
 # receptor — 地図
 
-receptor は MCP サーバーの中で動く、エージェントの行動の観測器。Claude Code の hook からツール呼び出しとターンの境目を受け取り、感情の軸に積み上げ、閾値を超えたら発火して、hotmemo やログに提案を出す。動作原理は `docs/RECEPTOR_ARCHITECTURE.md`（`docs/` はリポジトリの外。ローカルにだけある）。
+receptor は MCP サーバーの中で動く、エージェントの行動の観測器。Claude Code の hook からツール呼び出しとターンの境目を受け取り、感情の軸に積み上げ、閾値を超えたら発火して、hotmemo やログに提案を出す。動作原理は `docs/RECEPTOR_ARCHITECTURE.md`（`docs/` は gitignore 対象で、新しい文書はローカルにだけある。この文書は以前から git に入っている）。
 
 ファイルは平らに並んでいる。下の分類は役割で分けたもので、ディレクトリの分割（roadmap の C9）は、この地図を見てから決める。
 

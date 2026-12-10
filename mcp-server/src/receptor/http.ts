@@ -30,12 +30,14 @@ export function isReceptorPrimary(): boolean {
 }
 
 /** Write the bound port to discovery file so hook scripts can find it. */
-function writeDiscovery(port: number): void {
+function writeDiscovery(port: number): boolean {
   try {
     mkdirSync(DISCOVERY_DIR, { recursive: true });
     writeFileSync(DISCOVERY_FILE, String(port), "utf-8");
+    return true;
   } catch (err) {
     console.error(`[engram] Failed to write discovery file: ${(err as Error).message}`);
+    return false;
   }
 }
 
@@ -44,14 +46,15 @@ function writeDiscovery(port: number): void {
 // delete ~/.engram by hand. The primary checks its own file and rewrites it
 // so hooks find the receptor again without an MCP restart. Secondaries own
 // no port and never write one.
-const DISCOVERY_CHECK_MS = parseInt(process.env.ENGRAM_DISCOVERY_CHECK_MS ?? "5000", 10);
+const _checkMs = parseInt(process.env.ENGRAM_DISCOVERY_CHECK_MS ?? "", 10);
+const DISCOVERY_CHECK_MS = Number.isFinite(_checkMs) && _checkMs > 0 ? _checkMs : 5000;
 let _discoveryTimer: ReturnType<typeof setInterval> | null = null;
 
 /** Rewrite this primary's discovery file if it is missing. Returns true if rewritten. */
 export function ensureDiscovery(): boolean {
   if (!_isPrimary || _boundPort === null) return false;
   if (existsSync(DISCOVERY_FILE)) return false;
-  writeDiscovery(_boundPort);
+  if (!writeDiscovery(_boundPort)) return false;
   console.error(`[engram] Discovery file was missing — rewrote ${DISCOVERY_FILE}`);
   return true;
 }
