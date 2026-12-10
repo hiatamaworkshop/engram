@@ -2,48 +2,64 @@
 // UpperLayer — Embedding service
 // ============================================================
 //
-// Lazy singleton pattern (sphere-original LocalEmbeddingProvider 準拠).
 // Model: Xenova/all-MiniLM-L6-v2 (384 dims, ~50MB, ONNX quantized).
-// First call triggers download + pipeline init. Subsequent calls are instant.
+// The model lives in a worker thread (embedding-worker.ts): inference is
+// synchronous and would otherwise block the event loop ~0.4 s per batch,
+// stalling HTTP and Qdrant traffic (C14). First call starts the worker and
+// loads the model; later calls reuse it. If the worker dies, the next call
+// starts a new one.
 
-let pipeline: any = null;
-let loadPromise: Promise<void> | null = null;
+import { WorkerClient } from "./worker-client.js";
+
 let modelId = "Xenova/all-MiniLM-L6-v2";
 let dimension = 384;
+let client: WorkerClient<{ texts: string[] }, { data: Float32Array }> | null = null;
+let ready = false;
 
 export function configureEmbedding(model: string, dim: number): void {
   modelId = model;
   dimension = dim;
 }
 
-async function ensureLoaded(): Promise<void> {
-  if (pipeline) return;
-  if (loadPromise) {
-    await loadPromise;
-    return;
+async function getClient(): Promise<WorkerClient<{ texts: string[] }, { data: Float32Array }>> {
+  if (!client) {
+    client = new WorkerClient(
+      new URL("./embedding-worker.js", import.meta.url),
+      { modelId },
+      "embedding",
+    );
   }
-
-  loadPromise = (async () => {
-    console.log(`[upper-layer] Loading embedding model: ${modelId}...`);
+  if (!client.isRunning) {
+    // start() marks the worker running synchronously, so concurrent callers
+    // skip this block and wait on the same start inside request().
+    console.log(`[upper-layer] Loading embedding model in worker: ${modelId}...`);
     const startTime = Date.now();
-
-    const { pipeline: p } = await import("@xenova/transformers");
-    pipeline = await p("feature-extraction", modelId, { quantized: true });
-
+    ready = false;
+    await client.start();
+    ready = true;
     console.log(`[upper-layer] Embedding model loaded in ${Date.now() - startTime}ms`);
-  })();
+  }
+  return client;
+}
 
-  await loadPromise;
+/** Split a flat [n * dimension] buffer into n vectors. */
+export function splitVectors(data: Float32Array, count: number, dim: number): number[][] {
+  if (data.length !== count * dim) {
+    throw new Error(`embedding size mismatch: got ${data.length}, expected ${count} x ${dim}`);
+  }
+  const results: number[][] = [];
+  for (let i = 0; i < count; i++) {
+    results.push(Array.from(data.subarray(i * dim, (i + 1) * dim)));
+  }
+  return results;
 }
 
 /**
  * Embed a single text → 384-dim vector.
  */
 export async function embedText(text: string): Promise<number[]> {
-  await ensureLoaded();
-
-  const output = await pipeline(text, { pooling: "mean", normalize: true });
-  return Array.from(output.data as Float32Array);
+  const [vector] = await embedTexts([text]);
+  return vector;
 }
 
 /**
@@ -52,24 +68,11 @@ export async function embedText(text: string): Promise<number[]> {
  */
 export async function embedTexts(texts: string[]): Promise<number[][]> {
   if (texts.length === 0) return [];
-
-  await ensureLoaded();
-
-  const output = await pipeline(texts, { pooling: "mean", normalize: true });
-
-  // output.data is a flat Float32Array: [vec1..., vec2..., vec3..., ...]
-  const results: number[][] = [];
-  const data = output.data as Float32Array;
-
-  for (let i = 0; i < texts.length; i++) {
-    const start = i * dimension;
-    const end = start + dimension;
-    results.push(Array.from(data.slice(start, end)));
-  }
-
-  return results;
+  const c = await getClient();
+  const { data } = await c.request({ texts });
+  return splitVectors(data, texts.length, dimension);
 }
 
 export function isReady(): boolean {
-  return pipeline !== null;
+  return ready && client !== null && client.isRunning;
 }
