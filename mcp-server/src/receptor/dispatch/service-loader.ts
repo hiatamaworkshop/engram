@@ -8,7 +8,7 @@ import { registerExecutor } from "./registry.js";
 import { callMcpTool, type McpServerDef } from "./mcp-executor.js";
 import { routeOutput, type OutputConfig } from "./output-router.js";
 import { processMyceliumResult } from "./mycelium-sink.js";
-import { checkMyceliumCacheGate, pushMyceliumCache } from "./mycelium-cache.js";
+import { checkMyceliumCacheGate, pushMyceliumCache, scopeToProject } from "./mycelium-cache.js";
 import services from "./executor-services.json" with { type: "json" };
 
 // ---- Types (JSON schema) ----
@@ -42,6 +42,35 @@ type PreGate = (args: Record<string, unknown>) => Promise<{ skip: boolean; resul
 const preGates: Record<string, PreGate> = {
   mycelium_filter: checkMyceliumCacheGate,
 };
+
+// ---- Argument preparers ----
+// Optional per-tool hook: fills in arguments decided at call time rather
+// than in receptor-rules.json (e.g. the project a run is limited to).
+
+type ArgPreparer = (args: Record<string, unknown>) => Record<string, unknown>;
+
+const argPreparers: Record<string, ArgPreparer> = {
+  mycelium_filter: scopeToProject,
+};
+
+/** Arguments for one call of an external tool: the rule's args, plus what is decided at call time. */
+export function buildCallArgs(
+  toolName: string,
+  ruleArgs: Record<string, unknown> | undefined,
+  topPaths: string[],
+): Record<string, unknown> {
+  let args: Record<string, unknown> = { ...ruleArgs };
+  // Inject heatmap query for search-type tools
+  if (topPaths.length > 0 && !args.query) {
+    const pathSegments = topPaths
+      .flatMap(p => p.split("/").filter(Boolean).slice(-2))
+      .filter((s, i, arr) => arr.indexOf(s) === i);
+    args.query = pathSegments.join(" ");
+  }
+  const prepare = argPreparers[toolName];
+  if (prepare) args = prepare(args);
+  return args;
+}
 
 // ---- Single flight ----
 // A run of an external tool can take minutes (mycelium: consensus ticks,
@@ -82,14 +111,7 @@ export function loadExternalServices(): void {
         handler: async (method, context) => {
           const ran = await runExclusive(toolName, async () => {
             try {
-              const args: Record<string, unknown> = { ...method.action.args };
-              // Inject heatmap query for search-type tools
-              if (context.topPaths.length > 0 && !args.query) {
-                const pathSegments = context.topPaths
-                  .flatMap(p => p.split("/").filter(Boolean).slice(-2))
-                  .filter((s, i, arr) => arr.indexOf(s) === i);
-                args.query = pathSegments.join(" ");
-              }
+              const args = buildCallArgs(toolName, method.action.args, context.topPaths);
 
               const gate = preGates[toolName];
               if (gate) {

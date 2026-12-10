@@ -3,40 +3,34 @@
 // ============================================================
 // mycelium is expensive to run (multi-consensus tick simulation).
 // This module lets the receptor skip re-running it when the source
-// collection hasn't changed since the last run: survivors from a
-// prior run are cached as engram nodes, and a small meta node
-// records the source point count at push time. A cache hit is
-// "meta exists AND its pointCount matches the source collection's
-// current count right now" — no separate staleness clock needed,
-// because engram's own TTL economy naturally expires unused cache
-// nodes (weight starts at 0, nothing bumps it, they decay away).
+// hasn't changed since the last run. A small meta node records the
+// source point count at the end of a run. A cache hit is "meta exists
+// AND its pointCount matches the source's current count right now" —
+// no separate staleness clock needed.
+//
+// Survivors are not copied into nodes (C12). The run is limited to this
+// project, so every survivor is one of this project's own nodes: a copy
+// either merged into its original (tagging it out of later runs) or sat
+// beside it as a near-duplicate. mycelium-sink already writes each
+// point's classification to myceliumMetrics on the original point, so
+// the survivors are read from there.
 //
 // Two entry points, wired into service-loader.ts around callMcpTool:
 //   - checkMyceliumCacheGate(args) — pre-check, BEFORE the mycelium
 //     MCP call. Hit means skip the call entirely.
 //   - pushMyceliumCache(raw, args) — post-process, AFTER a real run.
-//     Parses the raw SurvivorReport[] and caches pure/merged
-//     survivors + refreshes the meta node.
+//     Refreshes the meta node.
 
 const GATEWAY_URL = process.env.GATEWAY_URL || "http://localhost:3100";
 const PROJECT_ID = process.env.ENGRAM_PROJECT_ID || "engram";
-// The gateway's own store, read directly (as future-probe does) to list
-// cached survivors: /scan caps at 30 entries.
-const QDRANT_URL = process.env.QDRANT_URL || "http://localhost:6333";
-const ENGRAM_COLLECTION = "engram";
 
-/** Tag applied to every cached survivor node — pass this as EXCLUDE_TAGS
- *  to mycelium_filter on self-referential sources so cache nodes never
- *  get re-ingested as fresh unfiltered input (recursion guard). */
+/** Tag on the meta node. Pass it as excludeTags to mycelium_filter so the
+ *  meta node is never filtered as source input. Earlier versions also put
+ *  it on cached survivor nodes. */
 export const EXCLUDE_TAG = "mycelium-filtered";
-
-const INGEST_BATCH = 8; // gate.ts hard limit on capsuleSeeds per /ingest call
 
 export function metaTag(collection: string, hardness: string): string {
   return `mycelium-cache-meta:${collection}:${hardness}`;
-}
-export function entryTag(collection: string, hardness: string): string {
-  return `mycelium-src:${collection}:${hardness}`;
 }
 
 // ---- Minimal report shape (mirrors mycelium_universal feed-instance.ts) ----
@@ -44,7 +38,6 @@ export function entryTag(collection: string, hardness: string): string {
 interface ChunkRef {
   pointId?: string;
   classification: string;
-  text?: string;
 }
 
 interface RawReport {
@@ -54,25 +47,29 @@ interface RawReport {
   chunkDetails?: ChunkRef[]; // survivors (pure + merged)
 }
 
-const SURVIVOR_CLASSES = new Set(["pure", "merged"]);
+const SURVIVOR_CLASSES = ["pure", "merged"];
+
+// ---- Run scope ----
+
+/**
+ * Limit a mycelium_filter run to this project (C12). The source collection
+ * is shared by every project; an unscoped run copied other projects'
+ * bodies into this one. mycelium reads an engram point's projectId as its
+ * sourceId. An explicit filterSourceIds in the rule is kept.
+ */
+export function scopeToProject(args: Record<string, unknown>): Record<string, unknown> {
+  if (args.filterSourceIds) return args;
+  return { ...args, filterSourceIds: PROJECT_ID };
+}
 
 // ---- Raw Qdrant helpers ----
 
-/**
- * Count the source points that mycelium actually filters. The cache's own
- * nodes (survivors and meta) are left out: when the source is the engram
- * collection itself, writing the cache would otherwise change the count
- * and the cache could never hit.
- */
-async function countSourcePoints(qdrantUrl: string, collection: string, hardness: string): Promise<number | null> {
+async function countPoints(qdrantUrl: string, collection: string, filter: object): Promise<number | null> {
   try {
     const res = await fetch(`${qdrantUrl}/collections/${collection}/points/count`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        exact: true,
-        filter: { must_not: [{ key: "tags", match: { any: [EXCLUDE_TAG, metaTag(collection, hardness)] } }] },
-      }),
+      body: JSON.stringify({ exact: true, filter }),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { result?: { count?: number } };
@@ -82,41 +79,25 @@ async function countSourcePoints(qdrantUrl: string, collection: string, hardness
   }
 }
 
-/** Summaries of the survivors already cached for this scope. Empty on failure. */
-async function cachedSummaries(collection: string, hardness: string): Promise<Set<string>> {
-  const seen = new Set<string>();
-  let offset: unknown = undefined;
-  try {
-    do {
-      const res = await fetch(`${QDRANT_URL}/collections/${ENGRAM_COLLECTION}/points/scroll`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          limit: 256,
-          with_payload: ["summary"],
-          with_vector: false,
-          filter: {
-            must: [
-              { key: "projectId", match: { value: PROJECT_ID } },
-              { key: "tags", match: { any: [entryTag(collection, hardness)] } },
-            ],
-          },
-          ...(offset != null ? { offset } : {}),
-        }),
-      });
-      if (!res.ok) break;
-      const data = (await res.json()) as {
-        result?: { points?: Array<{ payload?: { summary?: string } }>; next_page_offset?: unknown };
-      };
-      for (const p of data.result?.points ?? []) {
-        if (p.payload?.summary) seen.add(p.payload.summary);
-      }
-      offset = data.result?.next_page_offset;
-    } while (offset != null);
-  } catch {
-    // Unreachable store: treat as nothing cached (the ingest would fail too)
-  }
-  return seen;
+/**
+ * Count the source points that mycelium actually filters: this project's
+ * points only (see scopeToProject), without the meta node.
+ */
+function countSourcePoints(qdrantUrl: string, collection: string, hardness: string): Promise<number | null> {
+  return countPoints(qdrantUrl, collection, {
+    must: [{ key: "projectId", match: { value: PROJECT_ID } }],
+    must_not: [{ key: "tags", match: { any: [EXCLUDE_TAG, metaTag(collection, hardness)] } }],
+  });
+}
+
+/** This project's points whose last mycelium classification was a survivor. */
+function countSurvivors(qdrantUrl: string, collection: string): Promise<number | null> {
+  return countPoints(qdrantUrl, collection, {
+    must: [
+      { key: "projectId", match: { value: PROJECT_ID } },
+      { key: "myceliumMetrics.lastClass", match: { any: SURVIVOR_CLASSES } },
+    ],
+  });
 }
 
 // ---- Meta node read ----
@@ -182,31 +163,20 @@ export async function checkMyceliumCacheGate(
   const current = await countSourcePoints(sourceQdrantUrl, collection, hardness);
   if (current == null || current !== meta.pointCount) return { skip: false };
 
-  try {
-    const scanRes = await fetch(
-      `${GATEWAY_URL}/scan/${encodeURIComponent(PROJECT_ID)}?limit=30&tag=${encodeURIComponent(entryTag(collection, hardness))}`,
-    );
-    const scan = scanRes.ok ? ((await scanRes.json()) as { total?: number }) : { total: 0 };
-    return {
-      skip: true,
-      result: `mycelium-cache: ${collection}:${hardness}: ${scan.total ?? 0} cached survivor(s) (pointCount=${current}, hit)`,
-    };
-  } catch {
-    return { skip: false };
-  }
+  const survivors = await countSurvivors(sourceQdrantUrl, collection);
+  if (survivors == null) return { skip: false };
+  return {
+    skip: true,
+    result: `mycelium-cache: ${collection}:${hardness}: ${survivors} survivor(s) (pointCount=${current}, hit)`,
+  };
 }
 
-// ---- Public API: post-process cache push ----
-
-function truncate(s: string, max: number): string {
-  return s.length > max ? s.slice(0, max - 1) + "…" : s;
-}
+// ---- Public API: post-process meta refresh ----
 
 /**
- * Called after a real mycelium run. Parses raw SurvivorReport[] JSON,
- * caches pure/merged survivors as engram nodes, and refreshes the
- * per-scope meta node. Returns a compact summary, or null if raw
- * wasn't a raw report (nothing to cache).
+ * Called after a real mycelium run. If raw is a SurvivorReport[], refreshes
+ * the per-scope meta node with the source's current point count. Returns a
+ * compact summary, or null if raw wasn't a raw report.
  */
 export async function pushMyceliumCache(
   raw: string,
@@ -225,71 +195,40 @@ export async function pushMyceliumCache(
   const consensusRuns = args.consensusRuns as number | undefined;
   const sourceQdrantUrl = String(args.sourceQdrantUrl ?? "http://localhost:6333");
 
-  const byCollection = new Map<string, ChunkRef[]>();
-  for (const r of reports) {
-    if (!r.collection) continue;
-    const group = byCollection.get(r.collection) ?? [];
-    for (const c of r.chunkDetails ?? []) {
-      if (!c.pointId || !c.text || !SURVIVOR_CLASSES.has(c.classification)) continue;
-      group.push(c);
-    }
-    byCollection.set(r.collection, group);
-  }
-
+  const collections = [...new Set(reports.map(r => r.collection).filter((c): c is string => !!c))];
   const summaries: string[] = [];
 
-  for (const [collection, survivors] of byCollection) {
-    if (survivors.length === 0) continue;
-
-    // Only survivors not cached yet: re-sending the rest makes the gateway
-    // embed every one again just to merge it into itself.
-    const cached = await cachedSummaries(collection, hardness);
-    const seeds = survivors
-      .map(c => ({
-        summary: truncate(c.text!, 200),
-        content: truncate(c.text!, 2000),
-        tags: [EXCLUDE_TAG, entryTag(collection, hardness)],
-      }))
-      .filter((s, i, arr) => !cached.has(s.summary) && arr.findIndex(o => o.summary === s.summary) === i);
-    const skipped = survivors.length - seeds.length; // cached or repeated
-
-    let pushed = 0;
-    for (let i = 0; i < seeds.length; i += INGEST_BATCH) {
-      const batch = seeds.slice(i, i + INGEST_BATCH);
-      try {
-        const res = await fetch(`${GATEWAY_URL}/ingest`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ capsuleSeeds: batch, projectId: PROJECT_ID, trigger: "mycelium-cache" }),
-        });
-        if (res.ok) {
-          const body = (await res.json()) as { nodesIngested?: number };
-          pushed += body.nodesIngested ?? batch.length;
-        }
-      } catch (err) {
-        console.warn(`[mycelium-cache] ingest batch failed for ${collection}: ${(err as Error).message}`);
-      }
-    }
+  for (const collection of collections) {
+    const survivors = reports
+      .filter(r => r.collection === collection)
+      .flatMap(r => r.chunkDetails ?? [])
+      .filter(c => SURVIVOR_CLASSES.includes(c.classification)).length;
 
     const pointCount = await countSourcePoints(sourceQdrantUrl, collection, hardness);
-    if (pointCount != null) {
-      const metaSeed = {
-        summary: `mycelium-cache-meta ${collection} ${hardness}`,
-        content: JSON.stringify({ collection, pointCount, ts: Date.now(), filterHardness: hardness, consensusRuns }),
-        tags: [metaTag(collection, hardness), EXCLUDE_TAG],
-      };
-      try {
-        await fetch(`${GATEWAY_URL}/ingest`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ capsuleSeeds: [metaSeed], projectId: PROJECT_ID, trigger: "mycelium-cache" }),
-        });
-      } catch (err) {
-        console.warn(`[mycelium-cache] meta push failed for ${collection}: ${(err as Error).message}`);
-      }
+    if (pointCount == null) {
+      summaries.push(`mycelium-cache: ${collection}:${hardness}: ${survivors} survivor(s), source count unavailable`);
+      continue;
     }
 
-    summaries.push(`mycelium-cache: ${collection}:${hardness}: ${pushed} pushed, ${skipped} skipped${pointCount != null ? ` (pointCount=${pointCount})` : ""}`);
+    const metaSeed = {
+      summary: `mycelium-cache-meta ${collection} ${hardness}`,
+      content: JSON.stringify({ collection, pointCount, ts: Date.now(), filterHardness: hardness, consensusRuns }),
+      tags: [metaTag(collection, hardness), EXCLUDE_TAG],
+    };
+    let pushed: string;
+    try {
+      const res = await fetch(`${GATEWAY_URL}/ingest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ capsuleSeeds: [metaSeed], projectId: PROJECT_ID, trigger: "mycelium-cache" }),
+      });
+      pushed = res.ok ? "meta refreshed" : `meta push failed (${res.status})`;
+    } catch (err) {
+      pushed = `meta push failed (${(err as Error).message})`;
+    }
+    if (pushed !== "meta refreshed") console.warn(`[mycelium-cache] ${collection}: ${pushed}`);
+
+    summaries.push(`mycelium-cache: ${collection}:${hardness}: ${survivors} survivor(s), ${pushed} (pointCount=${pointCount})`);
   }
 
   return summaries.length > 0 ? summaries.join(" | ") : null;
