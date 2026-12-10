@@ -20,13 +20,14 @@
 //   GATEWAY_URL        — Gateway HTTP endpoint (default: http://localhost:3100)
 //   ENGRAM_USER_ID     — User identifier (default: "default")
 //   ENGRAM_PROJECT_ID  — Override auto-detected project ID
+//   ENGRAM_WATCH       — "off" / "0" / "false" keeps the receptor watch from starting at launch
 
 import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-import { loadContext } from "./types.js";
+import { loadContext, isWatchDisabled } from "./types.js";
 import type { NodeSeed } from "./types.js";
 import {
   checkHealth, recallNodes, recallById, ingest, getStatus, getRecallLog, getDedupLog, getDigestLog, scan, feedback, activateProject, deactivateProject,
@@ -627,9 +628,7 @@ async function main() {
   // If port is already taken, another instance owns the receptor — this one becomes secondary.
   const { primary } = await startReceptorHttp();
 
-  if (primary) {
-    // Receptor HTTP server is bound (port reserved); watch is opt-in via engram_watch start.
-  } else {
+  if (!primary) {
     console.error(
       `[engram] Secondary instance: MCP tools (pull/push/flag/ls/status) are fully functional. ` +
       `Receptor watch, session points, weight snapshots, and persona loading are DISABLED ` +
@@ -706,6 +705,14 @@ async function main() {
 
   // Load external executor definitions (executor-services.json)
   loadExternalServices();
+
+  // Watch starts by default on the primary instance, in plain mode: learn, persona and
+  // priorBlock stay opt-in through engram_watch start. ENGRAM_WATCH=off keeps it stopped.
+  // Started after the executors are registered so the first fire has somewhere to go.
+  if (primary && !isWatchDisabled(process.env.ENGRAM_WATCH)) {
+    setWatch(true);
+    console.error("[engram] Receptor watch started (default; set ENGRAM_WATCH=off to disable)");
+  }
 
   // Activate project for Digestor scope
   if (ctx.defaultProjectId) {

@@ -26,6 +26,11 @@ export function loadContext(): EngramContext {
   };
 }
 
+/** ENGRAM_WATCH: "off", "0" or "false" (any case) disables the default watch start. */
+export function isWatchDisabled(value: string | undefined): boolean {
+  return ["off", "0", "false"].includes((value ?? "").trim().toLowerCase());
+}
+
 /**
  * Auto-derive projectId from git remote or cwd.
  * Priority: ENGRAM_PROJECT_ID env (checked in loadContext) → git remote origin → cwd basename

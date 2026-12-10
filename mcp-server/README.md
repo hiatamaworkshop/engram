@@ -130,6 +130,8 @@ Engram works with any MCP-compatible client. Only the registration format differ
 | `engram_status` | Store health, node counts, project list |
 | `engram_watch` | Receptor control — start/stop/status with optional mode flags |
 
+The receptor watch starts by default when the MCP server launches, in plain mode with none of the flags below. Set `ENGRAM_WATCH=off` to keep it stopped until `engram_watch start`.
+
 `engram_watch` accepts mode flags on `start`:
 
 | Flag | Effect |
@@ -266,6 +268,7 @@ Inactive projects hibernate (TTL frozen). Expired/demoted nodes are emitted to a
 | `ENGRAM_PROJECT_ID` | auto-detected | Override project scope (falls back to the git remote's repository name, then cwd; the gateway strips owner and `.git` from any projectId) |
 | `ENGRAM_USER_ID` | `"default"` | User identifier |
 | `RECEPTOR_PORT` | `3101` | Receptor HTTP listener port |
+| `ENGRAM_WATCH` | on | `off`, `0` or `false` keeps the receptor watch from starting at launch |
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant connection (gateway + receptor) |
 | `ENGRAM_MODEL` | `"unknown"` | Model identifier for persona origin tracking |
 | `ENGRAM_DATA_DIR` | MCP server root | Data directory for personas, session points, learn data |
