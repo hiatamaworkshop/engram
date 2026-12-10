@@ -310,7 +310,6 @@ The gateway container reads its own variables; defaults come from `gateway/gatew
 | GET | `/health` | Health check |
 | GET | `/schemas` | List all registered DCP schema IDs |
 | GET | `/schemas/:id` | Full schema definition by ID |
-| POST | `/mycelium/report` | Per-node classification from a mycelium run (written by the receptor) |
 | GET | `/recall-log` | Recall score distribution and weakest queries (?worst) |
 | GET | `/dedup-log` | Dedup score distribution and closest calls (?limit) |
 | GET | `/digest-log` | Recent deaths, demotions and promotions (?recent) |

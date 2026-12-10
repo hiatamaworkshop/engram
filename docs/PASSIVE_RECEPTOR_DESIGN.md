@@ -1,5 +1,7 @@
 # Passive Receptor — 解釈層設計メモ
 
+> 注記（2026-12-10、roadmap の C19）：engram の mycelium 連携は撤去済み。receptor の `mycelium_filter`（`mycelium-cache.ts`・`mycelium-sink.ts`）と、gateway の `POST /mycelium/report`・`myceliumMetrics` の更新は、もうコードに無い。この文書の mycelium の記述は、当時の設計の記録として残している。
+
 > 2026-03-15 概念設計議論に基づく。実装前の設計合意。
 >
 > **更新 (2026-03-17)**: hunger_spike → seeking_spike、compound_frustration_hunger → compound_frustration_seeking。

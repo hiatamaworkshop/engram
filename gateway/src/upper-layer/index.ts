@@ -337,9 +337,8 @@ export async function searchNodes(options: SearchOptions): Promise<RecallResult[
   });
 
   // Queue hit bumps — Digestor flushes at next batch tick
-  // (mycelium "read": appeared in recall results — weak usage signal)
   for (const hit of hits) {
-    queueBump(hit.id, 1, RECALL_WEIGHT_BUMP, "read");
+    queueBump(hit.id, 1, RECALL_WEIGHT_BUMP);
   }
 
   return hits.map((hit) => ({
@@ -413,8 +412,7 @@ export async function getNodeById(entryId: string): Promise<RecallResult | null>
   if (!point) return null;
 
   // Queue focused bump — Digestor flushes at next batch tick
-  // (mycelium "hit": deliberate fetch by id — strong usage signal)
-  queueBump(point.id, 1, FOCUSED_WEIGHT_BUMP, "hit");
+  queueBump(point.id, 1, FOCUSED_WEIGHT_BUMP);
 
   return {
     id: point.id,

@@ -299,7 +299,6 @@ The gateway container reads its own variables; defaults come from `gateway/gatew
 | GET | `/scan/:projectId` | List nodes (?tag, ?status, ?sort) |
 | GET | `/status` | Store statistics |
 | GET | `/health` | Health check |
-| POST | `/mycelium/report` | Per-node classification from a mycelium run (written by the receptor) |
 | GET | `/recall-log` | Recall score distribution and weakest queries (?worst) |
 | GET | `/dedup-log` | Dedup score distribution and closest calls (?limit) |
 | GET | `/digest-log` | Recent deaths, demotions and promotions (?recent) |

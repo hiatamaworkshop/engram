@@ -3,22 +3,18 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { runExclusive, buildCallArgs } from "./service-loader.js";
-import rules from "./receptor-rules.json" with { type: "json" };
 
 describe("buildCallArgs", () => {
-  const PROJECT = process.env.ENGRAM_PROJECT_ID || "engram";
-  const myceliumRule = rules.methods.find(m => m.id === "mycelium_filter")!;
-
-  it("limits mycelium_filter to this project without writing it into the rule", () => {
-    const ruleArgs = myceliumRule.action.args as Record<string, unknown>;
-    const args = buildCallArgs("mycelium_filter", ruleArgs, []);
-    assert.equal(args.filterSourceIds, PROJECT);
-    assert.equal(ruleArgs.filterSourceIds, undefined);
+  it("adds a query from the heatmap paths without writing it into the rule", () => {
+    const ruleArgs = { x: 1 };
+    const args = buildCallArgs(ruleArgs, ["src/a/b.ts", "src/a/c.ts"]);
+    assert.deepEqual(args, { x: 1, query: "a b.ts c.ts" });
+    assert.deepEqual(ruleArgs, { x: 1 });
   });
 
-  it("leaves other tools' args alone", () => {
-    const args = buildCallArgs("mycelium_status", { x: 1 }, []);
-    assert.deepEqual(args, { x: 1 });
+  it("keeps a query the rule already has, and leaves args alone without paths", () => {
+    assert.deepEqual(buildCallArgs({ query: "q" }, ["src/a/b.ts"]), { query: "q" });
+    assert.deepEqual(buildCallArgs({ x: 1 }, []), { x: 1 });
   });
 });
 

@@ -1,5 +1,7 @@
 # Sphere Federation — engram ↔ Sphere 双方向接続
 
+> 注記（2026-12-10、roadmap の C19）：engram の mycelium 連携は撤去済み。receptor の `mycelium_filter`（`mycelium-cache.ts`・`mycelium-sink.ts`）と、gateway の `POST /mycelium/report`・`myceliumMetrics` の更新は、もうコードに無い。この文書の mycelium の記述は、当時の設計の記録として残している。
+
 > 2026-03-16 構想メモ。sphere-shaper 実装済み、Facade HTTP 配線実装済み（2026-03-18）。
 >
 > **更新 (2026-03-17)**: Facade DNS ルーティングモデル追加。ProjectMeta (techStack/domain) で

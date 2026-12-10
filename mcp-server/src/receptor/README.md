@@ -57,13 +57,11 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 | `passive.ts` | `FireSignal[]` を受け、`receptor-rules.json` の method を採点し、method の `mode`（`auto` は自動実行・`notify` は提案として溜める・`background`）で振り分ける |
 | `receptor-rules.json` | method の定義（どの信号で、何を、どこへ出すか） |
 | `registry.ts` | ツール名 → executor の表と、method の実行 |
-| `service-loader.ts` | `executor-services.json` を読んで外部の executor を登録する。mycelium の sink と cache をここで挟む。同じツールが実行中なら次の実行を飛ばす（`runExclusive`）。実行のときに決める引数は `buildCallArgs` で足す（mycelium は自分のプロジェクトに絞る） |
-| `executor-services.json` | 外部 MCP サーバーの executor の定義（mycelium） |
+| `service-loader.ts` | `executor-services.json` を読んで外部の executor を登録する。同じツールが実行中なら次の実行を飛ばす（`runExclusive`）。heatmap の上位パスから `query` を作って引数に足す（`buildCallArgs`） |
+| `executor-services.json` | 外部 MCP サーバーの executor の定義。いまは登録なし（mycelium は C19 で外した） |
 | `mcp-executor.ts` | 外部 MCP サーバーを子プロセスで起動し、接続を使い回してツールを呼ぶ |
 | `output-router.ts` | executor の結果を、宣言された出力先（hotmemo・engram・log など）へ送る |
 | `subsystem-fifo.ts` | executor の結果を 1 行ずつ溜めるリングバッファ。hotmemo には未表示の分だけ出す |
-| `mycelium-sink.ts` | mycelium の結果から点ごとの分類を取り出し、gateway の `/mycelium/report` に送る |
-| `mycelium-cache.ts` | プロジェクトの点の数が前回と同じなら、mycelium の実行を飛ばす（点の数を変えない中身の書き換え、たとえば gateway の dedup merge には気づかない）。実行は `ENGRAM_PROJECT_ID` のプロジェクトに絞る（`scopeToProject`）。実行の後に、そのプロジェクトの点の数（meta のノードを除く）を meta のノードに書き、次の判定で比べる。survivor のノードは書かない。当たったときの survivor の数は、元の点の `myceliumMetrics.lastClass`（mycelium-sink が書く）から数える。`lastClass` は消されないので、この数は直前の実行だけでなく過去の実行の分も含む |
 
 ### 記録と探索（`record/`）
 | ファイル | 役割 |
@@ -121,7 +119,7 @@ receptor の外から import しているのは次の 3 ファイルだけ。
 ファイルを動かすときに壊れるもの。C9 でディレクトリに分けたとき、下のものを合わせて直した。
 
 - **`data-dir.ts`**：自分の位置から出力先を決める。`dist/receptor/` で動けば `dist/receptor-output/`、`src/receptor/` から tsx で動いても同じ `dist/receptor-output/` を指す（親が `src` かで見分ける）。そのため `receptor/` の直下から動かさない。
-- **`dispatch/mcp-executor.ts` の `configDir()`**：自分のディレクトリを基準に、`dispatch/executor-services.json` の相対 `cwd`（`../../../../../mycelium_universal`）を解く。`dist/receptor/dispatch/` と `src/receptor/dispatch/` は深さが同じなので、どちらからでも engram の隣の `mycelium_universal` を指す。`mcp-executor.ts` と `executor-services.json` の深さが変わると、この相対パスも変わる。
+- **`dispatch/mcp-executor.ts` の `configDir()`**：自分のディレクトリを基準に、`dispatch/executor-services.json` の相対 `cwd` を解く。`dist/receptor/dispatch/` と `src/receptor/dispatch/` は深さが同じなので、どちらから動いても同じ場所を指す。`mcp-executor.ts` と `executor-services.json` の深さが変わると、登録した相対パスも変わる。
 - **JSON の読み方は 2 通りある**：import された JSON（`dispatch/receptor-rules.json`・`experience/project-meta.json` など 7 つ）は、tsc が `dist/receptor/` の同じ位置にコピーする。`fs` で `import.meta.dirname` から読む JSON は、別の誰かが import していなければコピーされない。新しい JSON は import で読む。
   - `experience/persona-snapshot.ts`・`experience/session-point.ts` は `../sense/emotion-profile.json` を `fs` で読む。`sense/profile.ts` が import しているので、コピーされて動いている。
   - `index.ts` は以前 `experience/project-meta.json` を `fs` で読んでいて、`dist/` に無かった（C10 で import に替えた）。

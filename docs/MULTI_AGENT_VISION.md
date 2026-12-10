@@ -1,5 +1,7 @@
 # Multi-Agent Vision — Brain AI, Quantum Nodes, and Fractal Architecture
 
+> 注記（2026-12-10、roadmap の C19）：engram の mycelium 連携は撤去済み。receptor の `mycelium_filter`（`mycelium-cache.ts`・`mycelium-sink.ts`）と、gateway の `POST /mycelium/report`・`myceliumMetrics` の更新は、もうコードに無い。この文書の mycelium の記述は、当時の設計の記録として残している。
+
 > 未来構想ドキュメント。実装済みの receptor/persona/prior-block を基盤に、異種 AI 協調とスケーラブルなオーケストレーションを構想する。
 
 **関連ドキュメント:**

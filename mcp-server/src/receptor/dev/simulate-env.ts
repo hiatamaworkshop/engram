@@ -5,8 +5,8 @@
 // these variables are set before any receptor module reads them at load time.
 //
 // Without it a simulator run writes into the live engram: action_log points in
-// Qdrant (which future_probe then reads in real sessions), mycelium reports to
-// the gateway, and persona/heatmap files in the MCP server's dist/receptor-output.
+// Qdrant (which future_probe then reads in real sessions) and persona/heatmap
+// files in the MCP server's dist/receptor-output.
 //
 // ENGRAM_SIM_LIVE=1 keeps the environment as it is, for checking the pipeline
 // end to end against a running gateway and Qdrant.
