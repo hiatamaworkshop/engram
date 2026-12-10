@@ -20,6 +20,10 @@
 
 const GATEWAY_URL = process.env.GATEWAY_URL || "http://localhost:3100";
 const PROJECT_ID = process.env.ENGRAM_PROJECT_ID || "engram";
+// The gateway's own store, read directly (as future-probe does) to list
+// cached survivors: /scan caps at 30 entries.
+const QDRANT_URL = process.env.QDRANT_URL || "http://localhost:6333";
+const ENGRAM_COLLECTION = "engram";
 
 /** Tag applied to every cached survivor node — pass this as EXCLUDE_TAGS
  *  to mycelium_filter on self-referential sources so cache nodes never
@@ -54,12 +58,21 @@ const SURVIVOR_CLASSES = new Set(["pure", "merged"]);
 
 // ---- Raw Qdrant helpers ----
 
-async function countSourcePoints(qdrantUrl: string, collection: string): Promise<number | null> {
+/**
+ * Count the source points that mycelium actually filters. The cache's own
+ * nodes (survivors and meta) are left out: when the source is the engram
+ * collection itself, writing the cache would otherwise change the count
+ * and the cache could never hit.
+ */
+async function countSourcePoints(qdrantUrl: string, collection: string, hardness: string): Promise<number | null> {
   try {
     const res = await fetch(`${qdrantUrl}/collections/${collection}/points/count`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ exact: true }),
+      body: JSON.stringify({
+        exact: true,
+        filter: { must_not: [{ key: "tags", match: { any: [EXCLUDE_TAG, metaTag(collection, hardness)] } }] },
+      }),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { result?: { count?: number } };
@@ -67,6 +80,43 @@ async function countSourcePoints(qdrantUrl: string, collection: string): Promise
   } catch {
     return null;
   }
+}
+
+/** Summaries of the survivors already cached for this scope. Empty on failure. */
+async function cachedSummaries(collection: string, hardness: string): Promise<Set<string>> {
+  const seen = new Set<string>();
+  let offset: unknown = undefined;
+  try {
+    do {
+      const res = await fetch(`${QDRANT_URL}/collections/${ENGRAM_COLLECTION}/points/scroll`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          limit: 256,
+          with_payload: ["summary"],
+          with_vector: false,
+          filter: {
+            must: [
+              { key: "projectId", match: { value: PROJECT_ID } },
+              { key: "tags", match: { any: [entryTag(collection, hardness)] } },
+            ],
+          },
+          ...(offset != null ? { offset } : {}),
+        }),
+      });
+      if (!res.ok) break;
+      const data = (await res.json()) as {
+        result?: { points?: Array<{ payload?: { summary?: string } }>; next_page_offset?: unknown };
+      };
+      for (const p of data.result?.points ?? []) {
+        if (p.payload?.summary) seen.add(p.payload.summary);
+      }
+      offset = data.result?.next_page_offset;
+    } while (offset != null);
+  } catch {
+    // Unreachable store: treat as nothing cached (the ingest would fail too)
+  }
+  return seen;
 }
 
 // ---- Meta node read ----
@@ -99,7 +149,10 @@ async function readCacheMeta(collection: string, hardness: string): Promise<Cach
     const content = recall.results?.[0]?.content;
     if (!content) return null;
 
-    const meta = JSON.parse(content) as CacheMeta;
+    // Each meta push has the same summary, so the gateway's dedup merges it
+    // into the last one and appends the earlier body after the new one.
+    // The current meta is the first line.
+    const meta = JSON.parse(content.split("\n")[0]) as CacheMeta;
     return typeof meta.pointCount === "number" ? meta : null;
   } catch {
     return null;
@@ -126,7 +179,7 @@ export async function checkMyceliumCacheGate(
   const meta = await readCacheMeta(collection, hardness);
   if (!meta) return { skip: false };
 
-  const current = await countSourcePoints(sourceQdrantUrl, collection);
+  const current = await countSourcePoints(sourceQdrantUrl, collection, hardness);
   if (current == null || current !== meta.pointCount) return { skip: false };
 
   try {
@@ -188,11 +241,17 @@ export async function pushMyceliumCache(
   for (const [collection, survivors] of byCollection) {
     if (survivors.length === 0) continue;
 
-    const seeds = survivors.map(c => ({
-      summary: truncate(c.text!, 200),
-      content: truncate(c.text!, 2000),
-      tags: [EXCLUDE_TAG, entryTag(collection, hardness)],
-    }));
+    // Only survivors not cached yet: re-sending the rest makes the gateway
+    // embed every one again just to merge it into itself.
+    const cached = await cachedSummaries(collection, hardness);
+    const seeds = survivors
+      .map(c => ({
+        summary: truncate(c.text!, 200),
+        content: truncate(c.text!, 2000),
+        tags: [EXCLUDE_TAG, entryTag(collection, hardness)],
+      }))
+      .filter((s, i, arr) => !cached.has(s.summary) && arr.findIndex(o => o.summary === s.summary) === i);
+    const skipped = survivors.length - seeds.length; // cached or repeated
 
     let pushed = 0;
     for (let i = 0; i < seeds.length; i += INGEST_BATCH) {
@@ -212,12 +271,12 @@ export async function pushMyceliumCache(
       }
     }
 
-    const pointCount = await countSourcePoints(sourceQdrantUrl, collection);
+    const pointCount = await countSourcePoints(sourceQdrantUrl, collection, hardness);
     if (pointCount != null) {
       const metaSeed = {
         summary: `mycelium-cache-meta ${collection} ${hardness}`,
         content: JSON.stringify({ collection, pointCount, ts: Date.now(), filterHardness: hardness, consensusRuns }),
-        tags: [metaTag(collection, hardness)],
+        tags: [metaTag(collection, hardness), EXCLUDE_TAG],
       };
       try {
         await fetch(`${GATEWAY_URL}/ingest`, {
@@ -230,7 +289,7 @@ export async function pushMyceliumCache(
       }
     }
 
-    summaries.push(`mycelium-cache: ${collection}:${hardness}: ${pushed} pushed${pointCount != null ? ` (pointCount=${pointCount})` : ""}`);
+    summaries.push(`mycelium-cache: ${collection}:${hardness}: ${pushed} pushed, ${skipped} skipped${pointCount != null ? ` (pointCount=${pointCount})` : ""}`);
   }
 
   return summaries.length > 0 ? summaries.join(" | ") : null;

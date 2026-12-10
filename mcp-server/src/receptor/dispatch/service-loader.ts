@@ -43,6 +43,26 @@ const preGates: Record<string, PreGate> = {
   mycelium_filter: checkMyceliumCacheGate,
 };
 
+// ---- Single flight ----
+// A run of an external tool can take minutes (mycelium: consensus ticks,
+// then batched ingests). passive.ts's refractory only lowers the score, so
+// a strong signal can fire the same method again meanwhile. Overlapping
+// runs multiplied the gateway load (C11), so a second run is skipped.
+
+const _inFlight = new Set<string>();
+
+/** Run fn unless a run under the same key is still going. Returns whether it ran. */
+export async function runExclusive(key: string, fn: () => Promise<void>): Promise<boolean> {
+  if (_inFlight.has(key)) return false;
+  _inFlight.add(key);
+  try {
+    await fn();
+    return true;
+  } finally {
+    _inFlight.delete(key);
+  }
+}
+
 // ---- Loader ----
 
 /**
@@ -60,63 +80,66 @@ export function loadExternalServices(): void {
       registerExecutor(toolName, {
         type: "mcp",
         handler: async (method, context) => {
-          try {
-            const args: Record<string, unknown> = { ...method.action.args };
-            // Inject heatmap query for search-type tools
-            if (context.topPaths.length > 0 && !args.query) {
-              const pathSegments = context.topPaths
-                .flatMap(p => p.split("/").filter(Boolean).slice(-2))
-                .filter((s, i, arr) => arr.indexOf(s) === i);
-              args.query = pathSegments.join(" ");
-            }
-
-            const gate = preGates[toolName];
-            if (gate) {
-              const g = await gate(args);
-              if (g.skip) {
-                if (g.result) {
-                  routeOutput({
-                    methodId: method.id,
-                    toolName,
-                    agentState: context.agentState,
-                    raw: g.result,
-                    output: method.action.output as OutputConfig | undefined,
-                  });
-                }
-                console.error(`[service-loader] ${toolName}: cache hit, call skipped`);
-                return;
+          const ran = await runExclusive(toolName, async () => {
+            try {
+              const args: Record<string, unknown> = { ...method.action.args };
+              // Inject heatmap query for search-type tools
+              if (context.topPaths.length > 0 && !args.query) {
+                const pathSegments = context.topPaths
+                  .flatMap(p => p.split("/").filter(Boolean).slice(-2))
+                  .filter((s, i, arr) => arr.indexOf(s) === i);
+                args.query = pathSegments.join(" ");
               }
-            }
 
-            let result = await callMcpTool(serverDef, toolName, args);
-
-            const posts = postProcessors[toolName] ?? [];
-            if (result && posts.length > 0) {
-              const summaries: string[] = [];
-              for (const pp of posts) {
-                try {
-                  const replaced = await pp(result, args);
-                  if (replaced !== null) summaries.push(replaced);
-                } catch (err) {
-                  console.error(`[service-loader] ${toolName} post-process failed:`, err);
+              const gate = preGates[toolName];
+              if (gate) {
+                const g = await gate(args);
+                if (g.skip) {
+                  if (g.result) {
+                    routeOutput({
+                      methodId: method.id,
+                      toolName,
+                      agentState: context.agentState,
+                      raw: g.result,
+                      output: method.action.output as OutputConfig | undefined,
+                    });
+                  }
+                  console.error(`[service-loader] ${toolName}: cache hit, call skipped`);
+                  return;
                 }
               }
-              if (summaries.length > 0) result = summaries.join(" | ");
-            }
 
-            if (result) {
-              routeOutput({
-                methodId: method.id,
-                toolName,
-                agentState: context.agentState,
-                raw: result,
-                output: method.action.output as OutputConfig | undefined,
-              });
-              console.error(`[service-loader] ${toolName}: ok`);
+              let result = await callMcpTool(serverDef, toolName, args);
+
+              const posts = postProcessors[toolName] ?? [];
+              if (result && posts.length > 0) {
+                const summaries: string[] = [];
+                for (const pp of posts) {
+                  try {
+                    const replaced = await pp(result, args);
+                    if (replaced !== null) summaries.push(replaced);
+                  } catch (err) {
+                    console.error(`[service-loader] ${toolName} post-process failed:`, err);
+                  }
+                }
+                if (summaries.length > 0) result = summaries.join(" | ");
+              }
+
+              if (result) {
+                routeOutput({
+                  methodId: method.id,
+                  toolName,
+                  agentState: context.agentState,
+                  raw: result,
+                  output: method.action.output as OutputConfig | undefined,
+                });
+                console.error(`[service-loader] ${toolName}: ok`);
+              }
+            } catch (err) {
+              console.error(`[service-loader] ${toolName} failed:`, err);
             }
-          } catch (err) {
-            console.error(`[service-loader] ${toolName} failed:`, err);
-          }
+          });
+          if (!ran) console.error(`[service-loader] ${toolName}: still running, call skipped`);
         },
       });
 
