@@ -69,6 +69,32 @@ test("WorkerClient reports a worker that fails to start", async () => {
   }
 });
 
+test("WorkerClient keeps a new worker's requests when the old worker exits late", async () => {
+  const slow = `
+import { parentPort } from "node:worker_threads";
+parentPort.postMessage({ type: "ready" });
+parentPort.on("message", ({ id, payload }) => {
+  setTimeout(() => parentPort.postMessage({ id, result: { data: new Float32Array([payload.texts.length]) } }), 300);
+});
+`;
+  const c = new WorkerClient<{ texts: string[] }, { data: Float32Array }>(workerUrl(slow), {}, "t");
+  try {
+    await c.start();
+    // The old worker reports an error but has not exited yet.
+    const old = (c as unknown as { worker: import("node:worker_threads").Worker }).worker;
+    old.emit("error", new Error("old worker broke"));
+    assert.equal(c.isRunning, false);
+    // A new request goes to a new worker; then the old one's exit arrives.
+    const pending = c.request({ texts: ["a", "b"] });
+    await c.start();
+    await old.terminate();
+    const res = await pending;
+    assert.deepEqual(Array.from(res.data), [2]);
+  } finally {
+    await c.stop();
+  }
+});
+
 test("splitVectors checks the size", () => {
   assert.throws(() => splitVectors(new Float32Array(5), 2, 3), /size mismatch/);
 });

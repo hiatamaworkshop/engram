@@ -8,12 +8,13 @@
 //   main -> worker  { id, payload }
 //   worker -> main  { id, result } | { id, error }
 //
-// If the worker dies, every pending request is rejected and the next
-// request starts a fresh worker.
+// If the worker dies, the requests sent to it are rejected and the next
+// request starts a fresh worker. Each request remembers its worker, so a
+// late exit of an old worker leaves the new worker's requests alone.
 
 import { Worker } from "node:worker_threads";
 
-type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void };
+type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; worker: Worker };
 
 export class WorkerClient<Req, Res> {
   private worker: Worker | null = null;
@@ -63,8 +64,11 @@ export class WorkerClient<Req, Res> {
           this.ready = null;
         }
         if (!isReady) reject(err);
-        for (const p of this.pending.values()) p.reject(err);
-        this.pending.clear();
+        for (const [id, p] of this.pending) {
+          if (p.worker !== worker) continue;
+          this.pending.delete(id);
+          p.reject(err);
+        }
       };
 
       worker.on("error", (err) => fail(err));
@@ -82,7 +86,7 @@ export class WorkerClient<Req, Res> {
     if (!worker) throw new Error(`${this.name} worker is not running`);
     const id = this.nextId++;
     return new Promise<Res>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, worker });
       worker.postMessage({ id, payload }, transfer);
     });
   }

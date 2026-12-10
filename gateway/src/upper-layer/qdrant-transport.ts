@@ -11,8 +11,10 @@
 //
 // Two fixes here: keep idle sockets for 1 s only, well inside Qdrant's
 // window, and retry once when the failure is at the connection level.
-// Every request the gateway sends to Qdrant is idempotent (reads, upserts
-// with explicit ids, payload sets, deletes by id), so a retry is safe.
+// The requests the gateway sends to Qdrant are idempotent (reads, upserts
+// with explicit ids, payload sets, deletes by id, index creation), so a
+// retry is safe. The one exception is creating a collection: a retry after
+// a lost response gets 409, which ensureCollection treats as success.
 
 import { Agent, fetch as undiciFetch } from "undici";
 

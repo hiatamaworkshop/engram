@@ -24,7 +24,9 @@ export async function ensureCollection(
       }),
     });
 
-    if (!res.ok) {
+    // 409: already exists, e.g. a retried PUT whose first try succeeded
+    // but lost its response (qdrant-transport.ts retries once).
+    if (!res.ok && res.status !== 409) {
       const body = await res.text();
       throw new Error(`Qdrant ensureCollection failed (${res.status}): ${body}`);
     }
