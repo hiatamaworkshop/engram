@@ -57,7 +57,9 @@ test("WorkerClient rejects pending requests when the worker dies, then restarts"
 
 test("WorkerClient reports a worker that fails to start", async () => {
   const fatal = `import { parentPort } from "node:worker_threads"; parentPort.postMessage({ type: "fatal", message: "no model" }); setTimeout(() => {}, 10000);`;
-  const c = new WorkerClient<{ texts: string[] }, { data: Float32Array }>(workerUrl(fatal), {}, "embedding");
+  const c = new WorkerClient<{ texts: string[] }, { data: Float32Array }>(workerUrl(fatal), {}, "embedding", {
+    startRetryMs: 0,
+  });
   try {
     await assert.rejects(c.request({ texts: ["a"] }), /embedding worker failed to start: no model/);
     await new Promise((r) => setTimeout(r, 200));
@@ -67,6 +69,58 @@ test("WorkerClient reports a worker that fails to start", async () => {
   } finally {
     await c.stop();
   }
+});
+
+test("WorkerClient does not restart a worker that failed to start until the retry time (C18)", async () => {
+  const fatal = `import { parentPort } from "node:worker_threads"; parentPort.postMessage({ type: "fatal", message: "no model" }); setTimeout(() => {}, 10000);`;
+  const c = new WorkerClient<{ texts: string[] }, { data: Float32Array }>(workerUrl(fatal), {}, "embedding", {
+    startRetryMs: 500,
+  });
+  try {
+    await assert.rejects(c.request({ texts: ["a"] }), /failed to start: no model/);
+    assert.ok(c.startRetryInMs > 0);
+    await new Promise((r) => setTimeout(r, 100)); // let the failed worker exit
+    assert.equal(c.isRunning, false);
+    // Within the retry time: fails with the same error and starts no worker.
+    const again = c.start();
+    assert.equal(c.isRunning, false);
+    await assert.rejects(again, /failed to start: no model/);
+    await assert.rejects(c.request({ texts: ["a"] }), /failed to start: no model/);
+    assert.equal(c.isRunning, false);
+    // After the retry time: a new worker is started.
+    await new Promise((r) => setTimeout(r, 450));
+    assert.equal(c.startRetryInMs, 0);
+    const retry = c.start();
+    assert.equal(c.isRunning, true);
+    await assert.rejects(retry, /failed to start/);
+  } finally {
+    await c.stop();
+  }
+});
+
+test("WorkerClient restarts at once a worker that dies after ready", async () => {
+  const c = new WorkerClient<{ texts: string[] }, { data: Float32Array }>(workerUrl(ECHO), { dim: 1 }, "t", {
+    startRetryMs: 60_000,
+  });
+  try {
+    await assert.rejects(c.request({ texts: ["die"] }), /exited/);
+    assert.equal(c.startRetryInMs, 0);
+    const ok = await c.request({ texts: ["abc"] });
+    assert.deepEqual(Array.from(ok.data), [3]);
+  } finally {
+    await c.stop();
+  }
+});
+
+test("WorkerClient does not back off after stop() before ready", async () => {
+  const hang = `setTimeout(() => {}, 10000);`;
+  const c = new WorkerClient<{ texts: string[] }, { data: Float32Array }>(workerUrl(hang), {}, "t", {
+    startRetryMs: 60_000,
+  });
+  const starting = c.start();
+  await c.stop();
+  await assert.rejects(starting, /exited/);
+  assert.equal(c.startRetryInMs, 0);
 });
 
 test("WorkerClient keeps a new worker's requests when the old worker exits late", async () => {

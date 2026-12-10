@@ -7,7 +7,8 @@
 // synchronous and would otherwise block the event loop ~0.4 s per batch,
 // stalling HTTP and Qdrant traffic (C14). First call starts the worker and
 // loads the model; later calls reuse it. If the worker dies, the next call
-// starts a new one.
+// starts a new one. If the model fails to load, calls fail fast for 30 s
+// before a new worker tries again (C18).
 
 import { WorkerClient } from "./worker-client.js";
 
@@ -30,12 +31,21 @@ async function getClient(): Promise<WorkerClient<{ texts: string[] }, { data: Fl
     );
   }
   if (!client.isRunning) {
+    ready = false;
+    // After a failed start, start() rejects at once until the retry time (C18).
+    if (client.startRetryInMs > 0) await client.start();
     // start() marks the worker running synchronously, so concurrent callers
     // skip this block and wait on the same start inside request().
     console.log(`[upper-layer] Loading embedding model in worker: ${modelId}...`);
     const startTime = Date.now();
-    ready = false;
-    await client.start();
+    try {
+      await client.start();
+    } catch (err) {
+      console.error(
+        `[upper-layer] Embedding model failed to load; retrying after ${client.startRetryInMs}ms: ${(err as Error).message}`,
+      );
+      throw err;
+    }
     ready = true;
     console.log(`[upper-layer] Embedding model loaded in ${Date.now() - startTime}ms`);
   }
