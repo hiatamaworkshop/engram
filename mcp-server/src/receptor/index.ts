@@ -97,7 +97,8 @@ import { routeOutput as _routeOut, type OutputConfig } from "./dispatch/output-r
 import { formatSubsystemResults as _fmtSub, formatSubsystemDcp, clearSubsystem } from "./dispatch/subsystem-fifo.js";
 import { recordAction, clearActionLogger, type ActionSnapshot } from "./record/action-logger.js";
 import { buildQuery, buildEnrichedCentroid, executeSearch, formatResults, clearFutureProbe, type ProbeContext } from "./record/future-probe.js";
-import { exportEnrichedCentroid, exportPersona, setProjectMeta, getProjectMeta } from "./experience/sphere-shaper.js";
+import { exportEnrichedCentroid, exportPersona, setProjectMeta, getProjectMeta, buildProjectMeta } from "./experience/sphere-shaper.js";
+import projectMetaFile from "./experience/project-meta.json" with { type: "json" };
 import {
   captureSnapshot as personaCaptureSnapshot,
   finalizeSession as personaFinalizeSession,
@@ -116,24 +117,14 @@ import {
   sessionPointCount, setLastPushNodeId, getWorkTimeMs,
   recordEngramWeights, weightEntryCount, flushWeightSnapshot, getDebugSnapshot,
 } from "./experience/session-point.js";
-import type { ProjectMeta } from "./types.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { RECEPTOR_OUTPUT_DIR } from "./data-dir.js";
 
 // ---- Load project metadata for Sphere Facade routing ----
+// Imported (not read with fs) so tsc copies the JSON into dist/.
 
-try {
-  const metaPath = path.join(import.meta.dirname!, "experience", "project-meta.json");
-  const raw = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as ProjectMeta & { $schema?: string };
-  setProjectMeta({
-    techStack: raw.techStack ?? [],
-    domain: raw.domain ?? [],
-    facadeUrl: process.env.ENGRAM_FACADE_URL ?? raw.facadeUrl,
-  });
-} catch {
-  // No project-meta.json — Sphere payloads will omit routing metadata
-}
+setProjectMeta(buildProjectMeta(projectMetaFile, process.env.ENGRAM_FACADE_URL));
 
 // ---- Heatmap sink (periodic file snapshot) ----
 // Writes topPaths to receptor-output/heatmap.json every HEATMAP_FLUSH_INTERVAL events.

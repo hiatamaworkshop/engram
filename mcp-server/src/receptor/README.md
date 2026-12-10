@@ -122,9 +122,9 @@ receptor の外から import しているのは次の 3 ファイルだけ。
 
 - **`data-dir.ts`**：自分の位置から出力先を決める。`dist/receptor/` で動けば `dist/receptor-output/`、`src/receptor/` から tsx で動いても同じ `dist/receptor-output/` を指す（親が `src` かで見分ける）。そのため `receptor/` の直下から動かさない。
 - **`dispatch/mcp-executor.ts` の `configDir()`**：自分のディレクトリを基準に、`dispatch/executor-services.json` の相対 `cwd`（`../../../../../mycelium_universal`）を解く。`dist/receptor/dispatch/` と `src/receptor/dispatch/` は深さが同じなので、どちらからでも engram の隣の `mycelium_universal` を指す。`mcp-executor.ts` と `executor-services.json` の深さが変わると、この相対パスも変わる。
-- **JSON の読み方は 2 通りある**：import された JSON（`dispatch/receptor-rules.json` など 6 つ）は、tsc が `dist/receptor/` の同じ位置にコピーする。`fs` で `import.meta.dirname` から読む JSON は、別の誰かが import していなければコピーされない。
+- **JSON の読み方は 2 通りある**：import された JSON（`dispatch/receptor-rules.json`・`experience/project-meta.json` など 7 つ）は、tsc が `dist/receptor/` の同じ位置にコピーする。`fs` で `import.meta.dirname` から読む JSON は、別の誰かが import していなければコピーされない。新しい JSON は import で読む。
   - `experience/persona-snapshot.ts`・`experience/session-point.ts` は `../sense/emotion-profile.json` を `fs` で読む。`sense/profile.ts` が import しているので、コピーされて動いている。
-  - `index.ts` は `experience/project-meta.json` を `fs` で読むが、誰も import していないので `dist/` に無い。MCP サーバーでは読み込みに失敗し、同じ `try` の中にある `ENGRAM_FACADE_URL` も効かない（2026-12-10 に確認。roadmap の C10）。
+  - `index.ts` は以前 `experience/project-meta.json` を `fs` で読んでいて、`dist/` に無かった（C10 で import に替えた）。
   - `dev/calibrate.ts` は `../sense/receptor-calibrated.json` を書く（tsx で動かすので `src` 側）。
 - **`package.json` の `files`**：`dist/receptor/**/*.json` で npm に含める。
 - **シミュレーター**：`dev/simulate.ts` は最初に `dev/simulate-env.ts` を import する。ESM は import の順に評価するので、receptor のモジュールが読み込み時に環境変数を読む前に、切り離しの設定が済む。import の順番を変えると、シミュレーターが本番の Qdrant・gateway・データに書く。

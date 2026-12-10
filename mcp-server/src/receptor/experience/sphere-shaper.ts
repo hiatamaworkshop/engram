@@ -115,6 +115,21 @@ export function getProjectMeta(): ProjectMeta | null {
   return _projectMeta;
 }
 
+/**
+ * Build ProjectMeta from project-meta.json and ENGRAM_FACADE_URL.
+ * The env var wins over the file; an empty value counts as unset.
+ */
+export function buildProjectMeta(
+  file: { techStack?: string[]; domain?: string[]; facadeUrl?: string },
+  envFacadeUrl: string | undefined,
+): ProjectMeta {
+  return {
+    techStack: file.techStack ?? [],
+    domain: file.domain ?? [],
+    facadeUrl: envFacadeUrl || file.facadeUrl || undefined,
+  };
+}
+
 // ---- Shaping: EnrichedCentroid → SpherePayload ----
 
 /**
