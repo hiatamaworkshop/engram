@@ -14,6 +14,15 @@ import { profile } from "./profile.js";
 const CONF = profile.ambient;
 const AXES: EmotionAxis[] = ["frustration", "seeking", "confidence", "fatigue", "flow"];
 
+/**
+ * The value the baseline tracks. seeking is signed (+ curiosity, − hunger) but
+ * fires on its magnitude, so its baseline must be a magnitude too: a signed EMA
+ * goes negative under sustained hunger and pulls the threshold down, not up.
+ */
+function level(axis: EmotionAxis, value: number): number {
+  return axis === "seeking" ? Math.abs(value) : value;
+}
+
 // ---- AmbientEstimator ----
 
 export class AmbientEstimator {
@@ -46,7 +55,7 @@ export class AmbientEstimator {
 
     if (this.silenced) {
       for (const axis of AXES) {
-        this.ema[axis] = emotion[axis];
+        this.ema[axis] = level(axis, emotion[axis]);
       }
       this.silenced = false;
       this.lastUpdateTs = nowMs;
@@ -59,9 +68,8 @@ export class AmbientEstimator {
     const alpha = 1 - Math.exp(-dt / CONF.timeConstantMs);
 
     for (const axis of AXES) {
-      const value = emotion[axis];
-      const absValue = axis === "seeking" ? Math.abs(value) : value;
-      if (axis !== "fatigue" && absValue < CONF.silenceFloor) continue;
+      const value = level(axis, emotion[axis]);
+      if (axis !== "fatigue" && value < CONF.silenceFloor) continue;
       this.ema[axis] += alpha * (value - this.ema[axis]);
     }
 
@@ -104,7 +112,7 @@ export class AmbientEstimator {
     fieldSeeds: Partial<Record<EmotionAxis, number>>,
   ): void {
     for (const axis of AXES) {
-      if (emaSeeds[axis] !== undefined) this.ema[axis] = emaSeeds[axis];
+      if (emaSeeds[axis] !== undefined) this.ema[axis] = level(axis, emaSeeds[axis]);
       if (fieldSeeds[axis] !== undefined) this.fieldAdjustment[axis] = fieldSeeds[axis];
     }
   }
