@@ -7,7 +7,9 @@
 //
 // Usage: npx tsx src/receptor/simulate.ts [scenario]
 // Scenarios: exploration, trial_error, implementation, mixed
+// Runs isolated from the live gateway, Qdrant and data dir; ENGRAM_SIM_LIVE=1 to opt in.
 
+import "./simulate-env.js"; // must stay first: sets env before modules below read it
 import { setWatch, ingestEvent, formatState, registerExecutor } from "./index.js";
 import { formatRecommendations, drainRecommendations } from "./passive.js";
 import { formatSubsystemResults } from "./subsystem-fifo.js";
