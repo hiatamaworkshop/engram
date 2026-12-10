@@ -1,5 +1,7 @@
 name: npm-publish
 
+# Publishes through npm Trusted Publishing (OIDC): no token secret. The trusted publisher
+# on npmjs.com must name this repository and this workflow file (npm-publish.yml).
 on:
   push:
     tags:
@@ -12,24 +14,27 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mcp-server
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Install dependencies
-        working-directory: mcp-server
-        run: npm ci
+      # Trusted Publishing needs npm 11.5.1 or later; Node 22 ships npm 10.
+      - run: npm install -g npm@^11.5.1
 
-      - name: Build
-        working-directory: mcp-server
-        run: npm run build
+      - run: npm ci
 
-      - name: Publish to npm
-        working-directory: mcp-server
-        run: npm publish --access public --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN_ENGRAM }}
+      - run: npx tsc --noEmit
+
+      - run: npm test
+
+      - run: npm run build
+
+      # Provenance is attached automatically when publishing through OIDC.
+      - run: npm publish --access public
