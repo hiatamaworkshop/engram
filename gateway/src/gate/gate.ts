@@ -8,6 +8,14 @@ import type { IngestRequest, NodeSeed } from "../types.js";
 import { SEED_CONSTRAINTS } from "./constraints.js";
 import { getSchema, validateNative } from "../schema-registry.js";
 
+/**
+ * CJK script ranges only (CJK punctuation + kana, ext-A and unified
+ * ideographs, compatibility ideographs, hangul, fullwidth forms). Bare
+ * non-ASCII would flag legitimate English punctuation (—, ≥, →).
+ * Same ranges as mcp-server/src/hot-memo.ts.
+ */
+const CJK_SCRIPT = /[　-ヿ㐀-䶿一-鿿豈-﫿가-힯＀-￯]/;
+
 export interface GateError {
   code: string;
   message: string;
@@ -75,6 +83,14 @@ function validateSeed(seed: NodeSeed, prefix: string, errors: GateError[], warni
   }
   if (seed.summary && seed.summary.length > SEED_CONSTRAINTS.maxSummaryLength) {
     errors.push({ code: "SUMMARY_TOO_LONG", message: `${prefix}: summary too long: ${seed.summary.length} > ${SEED_CONSTRAINTS.maxSummaryLength}.` });
+  }
+  // Warn, not reject — same as the DCP checks below. Here so pushes that skip
+  // the MCP server (POST /ingest, the gateway's own MCP endpoint) see it too.
+  if (seed.summary && CJK_SCRIPT.test(seed.summary)) {
+    warnings.push({
+      code: "NON_ENGLISH_SUMMARY",
+      message: `${prefix}: summary must be English. The 0.92 dedup cut is language-dependent: a Japanese negation of an existing summary scores ~0.92 and is merged into the claim it contradicts.`,
+    });
   }
 
   // tags (optional — auto-generated if empty)

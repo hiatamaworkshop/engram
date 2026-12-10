@@ -239,7 +239,7 @@ interface ProjectDensity {
  * Compute density from ingestedAt timestamps of scanned nodes.
  * No additional queries — piggybacks on the existing scroll.
  */
-function computeDensity(points: Array<{ payload: UpperLayerPointPayload }>): ProjectDensity {
+export function computeDensity(points: Array<{ payload: UpperLayerPointPayload }>): ProjectDensity {
   let oldest = Infinity;
   let newest = 0;
   for (const p of points) {
@@ -275,9 +275,51 @@ function computeDensity(points: Array<{ payload: UpperLayerPointPayload }>): Pro
  * weight(t) = weight × 2^(-batchInterval / halfLife)
  * Returns the decayed weight after one batch interval.
  */
-function fixedDecayFactor(): number {
-  const halfLifeMs = config.fixedHalfLifeDays * 86_400_000;
-  return Math.pow(2, -config.intervalMs / halfLifeMs);
+function fixedDecayFactor(cfg: DigestorConfig): number {
+  const halfLifeMs = cfg.fixedHalfLifeDays * 86_400_000;
+  return Math.pow(2, -cfg.intervalMs / halfLifeMs);
+}
+
+// ---- Per-node verdicts (pure; the batch applies them to Qdrant) ----
+
+export type RecentVerdict =
+  | { kind: "promote" }
+  | { kind: "expire" }
+  | { kind: "update"; ttl: number; weight: number };
+
+export type FixedVerdict =
+  | { kind: "demote" }
+  | { kind: "update"; weight: number };
+
+/**
+ * Pass 1 verdict for a recent node. Promotion needs both weight and hits;
+ * death needs the TTL run out and the decayed weight under half the
+ * promotion threshold. Anything else decays and waits for the next batch.
+ */
+export function judgeRecent(
+  p: UpperLayerPointPayload,
+  cfg: DigestorConfig,
+  effectiveDecay: number,
+): RecentVerdict {
+  const weight = p.weight ?? 0;
+  const hitCount = p.hitCount ?? 0;
+  if (weight >= cfg.promotionThreshold && hitCount >= cfg.promotionHitCount) {
+    return { kind: "promote" };
+  }
+  const ttl = (p.ttl ?? cfg.ttlSeconds) - Math.floor(cfg.intervalMs / 1000);
+  const newWeight = round2(weight - effectiveDecay);
+  if (ttl <= 0 && newWeight < cfg.promotionThreshold * 0.5) {
+    return { kind: "expire" };
+  }
+  return { kind: "update", ttl, weight: newWeight };
+}
+
+/** Pass 2 verdict for a fixed node: half-life decay, demoted under the threshold. */
+export function judgeFixed(p: UpperLayerPointPayload, cfg: DigestorConfig): FixedVerdict {
+  const weight = p.weight ?? cfg.promotionThreshold;
+  const newWeight = round2(weight * fixedDecayFactor(cfg));
+  if (newWeight < cfg.fixedDemotionThreshold) return { kind: "demote" };
+  return { kind: "update", weight: newWeight };
 }
 
 // ---- Project batch: two-pass (recent + fixed) ----
@@ -312,7 +354,6 @@ async function runProjectBatch(projectId: string): Promise<void> {
 
   // ---- Pass 1: Recent nodes ----
 
-  const decrement = Math.floor(config.intervalMs / 1000);
   const toPromote: string[] = [];
   const toExpire: string[] = [];
   const toUpdate: Map<string, string[]> = new Map();
@@ -321,9 +362,9 @@ async function runProjectBatch(projectId: string): Promise<void> {
     const p = point.payload as UpperLayerPointPayload;
     const weight = p.weight ?? 0;
     const hitCount = p.hitCount ?? 0;
-    const currentTtl = p.ttl ?? config.ttlSeconds;
+    const verdict = judgeRecent(p, config, effectiveDecay);
 
-    if (weight >= config.promotionThreshold && hitCount >= config.promotionHitCount) {
+    if (verdict.kind === "promote") {
       toPromote.push(point.id);
       recordLifecycle({
         kind: "promotion",
@@ -335,10 +376,7 @@ async function runProjectBatch(projectId: string): Promise<void> {
         ts: nowMs,
       });
     } else {
-      const newTtl = currentTtl - decrement;
-      const newWeight = round2(weight - effectiveDecay);
-      const ttlExpiredThreshold = config.promotionThreshold * 0.5;
-      if (newTtl <= 0 && newWeight < ttlExpiredThreshold) {
+      if (verdict.kind === "expire") {
         toExpire.push(point.id);
         expiredNodes.push({
           pointId: point.id,
@@ -358,7 +396,7 @@ async function runProjectBatch(projectId: string): Promise<void> {
           ts: nowMs,
         });
       } else {
-        const key = `${newTtl}:${newWeight}`;
+        const key = `${verdict.ttl}:${verdict.weight}`;
         const group = toUpdate.get(key) ?? [];
         group.push(point.id);
         toUpdate.set(key, group);
@@ -394,16 +432,15 @@ async function runProjectBatch(projectId: string): Promise<void> {
 
   // ---- Pass 2: Fixed nodes (soft demotion) ----
 
-  const factor = fixedDecayFactor();
   const toDemote: string[] = [];
   const fixedUpdate: Map<string, string[]> = new Map(); // "weight" → pointIds
 
   for (const point of fixedPoints) {
     const p = point.payload as UpperLayerPointPayload;
     const weight = p.weight ?? config.promotionThreshold;
-    const newWeight = round2(weight * factor);
+    const verdict = judgeFixed(p, config);
 
-    if (newWeight < config.fixedDemotionThreshold) {
+    if (verdict.kind === "demote") {
       toDemote.push(point.id);
       expiredNodes.push({
         pointId: point.id,
@@ -423,7 +460,7 @@ async function runProjectBatch(projectId: string): Promise<void> {
         ts: nowMs,
       });
     } else {
-      const key = `${newWeight}`;
+      const key = `${verdict.weight}`;
       const group = fixedUpdate.get(key) ?? [];
       group.push(point.id);
       fixedUpdate.set(key, group);
