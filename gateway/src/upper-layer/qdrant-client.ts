@@ -3,6 +3,7 @@
 // ============================================================
 
 import type { UpperLayerPointPayload } from "./types.js";
+import { qdrantFetch } from "./qdrant-transport.js";
 
 // ---- Collection management ----
 
@@ -12,10 +13,10 @@ export async function ensureCollection(
   dimension: number,
 ): Promise<void> {
   // Check if collection already exists
-  const check = await fetch(`${url}/collections/${name}`);
+  const check = await qdrantFetch(`${url}/collections/${name}`);
   if (!check.ok) {
     // Create collection
-    const res = await fetch(`${url}/collections/${name}`, {
+    const res = await qdrantFetch(`${url}/collections/${name}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -45,7 +46,7 @@ async function createIndex(
   field: string,
   schema: "keyword" | "integer" | "float" | "text",
 ): Promise<void> {
-  const res = await fetch(
+  const res = await qdrantFetch(
     `${url}/collections/${collection}/index`,
     {
       method: "PUT",
@@ -71,7 +72,7 @@ export async function upsertPoints(
 ): Promise<void> {
   if (points.length === 0) return;
 
-  const res = await fetch(`${url}/collections/${collection}/points`, {
+  const res = await qdrantFetch(`${url}/collections/${collection}/points`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ points }),
@@ -97,7 +98,7 @@ export async function searchPoints(
   };
   if (filter) body.filter = filter;
 
-  const res = await fetch(`${url}/collections/${collection}/points/search`, {
+  const res = await qdrantFetch(`${url}/collections/${collection}/points/search`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -128,7 +129,7 @@ export async function scrollPoints(
   };
   if (orderBy) body.order_by = orderBy;
 
-  const res = await fetch(`${url}/collections/${collection}/points/scroll`, {
+  const res = await qdrantFetch(`${url}/collections/${collection}/points/scroll`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -158,7 +159,7 @@ export async function scrollAllPoints(
     const body: Record<string, unknown> = { filter, limit: pageSize, with_payload: true };
     if (offset !== null) body.offset = offset;
 
-    const res = await fetch(`${url}/collections/${collection}/points/scroll`, {
+    const res = await qdrantFetch(`${url}/collections/${collection}/points/scroll`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -191,7 +192,7 @@ export async function deletePoints(
 ): Promise<void> {
   if (pointIds.length === 0) return;
 
-  const res = await fetch(`${url}/collections/${collection}/points/delete`, {
+  const res = await qdrantFetch(`${url}/collections/${collection}/points/delete`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ points: pointIds }),
@@ -211,7 +212,7 @@ export async function countPoints(
   const body: Record<string, unknown> = { exact: true };
   if (filter) body.filter = filter;
 
-  const res = await fetch(`${url}/collections/${collection}/points/count`, {
+  const res = await qdrantFetch(`${url}/collections/${collection}/points/count`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -236,7 +237,7 @@ export async function setPayload(
 ): Promise<void> {
   if (pointIds.length === 0) return;
 
-  const res = await fetch(`${url}/collections/${collection}/points/payload`, {
+  const res = await qdrantFetch(`${url}/collections/${collection}/points/payload`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -258,7 +259,7 @@ export async function getPointById(
   collection: string,
   pointId: string,
 ): Promise<{ id: string; payload: UpperLayerPointPayload } | null> {
-  const res = await fetch(`${url}/collections/${collection}/points/${pointId}`);
+  const res = await qdrantFetch(`${url}/collections/${collection}/points/${pointId}`);
 
   if (res.status === 404) return null;
   if (!res.ok) {
@@ -276,7 +277,7 @@ export async function getPointById(
 
 export async function checkQdrantHealth(url: string): Promise<boolean> {
   try {
-    const res = await fetch(`${url}/healthz`, { signal: AbortSignal.timeout(3000) });
+    const res = await qdrantFetch(`${url}/healthz`, { signal: AbortSignal.timeout(3000) });
     return res.ok;
   } catch {
     return false;

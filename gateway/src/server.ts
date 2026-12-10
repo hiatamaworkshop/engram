@@ -16,6 +16,7 @@ import { loadSchemas, getSchema, listSchemas } from "./schema-registry.js";
 import { getRecallStats } from "./recall-log.js";
 import { getDedupStats } from "./dedup-log.js";
 import { getDigestStats } from "./digest-log.js";
+import { describeErrorWithStack } from "./error-detail.js";
 
 const cfg = loadConfig();
 const PORT = parseInt(process.env.PORT ?? String(cfg.server.port), 10);
@@ -87,6 +88,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       const result = await handleIngest(body);
       sendJson(res, result.status === "accepted" ? 202 : 422, result);
     } catch (err) {
+      console.error(`[gateway] ingest failed: ${describeErrorWithStack(err)}`);
       sendJson(res, 400, { error: (err as Error).message });
     }
     return;

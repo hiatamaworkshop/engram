@@ -25,6 +25,7 @@
 
 import { setPayload, getPointById } from "./upper-layer/qdrant-client.js";
 import type { MyceliumMetrics, UpperLayerPointPayload } from "./upper-layer/types.js";
+import { describeError } from "./error-detail.js";
 
 // ---- Config ----
 
@@ -130,7 +131,7 @@ export async function applyMyceliumReport(
       );
       updated++;
     } catch (err) {
-      console.warn(`[mycelium-metrics] write-back failed for ${entry.pointId}: ${(err as Error).message}`);
+      console.warn(`[mycelium-metrics] write-back failed for ${entry.pointId}: ${describeError(err)}`);
     }
   }
 

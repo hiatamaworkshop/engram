@@ -35,6 +35,7 @@ import type { UpperLayerPointPayload } from "./upper-layer/types.js";
 import type { NodeStatus } from "./types.js";
 import { decayedUsage } from "./mycelium-metrics.js";
 import { recordLifecycle, recordTick } from "./digest-log.js";
+import { describeError } from "./error-detail.js";
 
 // ---- Config ----
 
@@ -136,7 +137,7 @@ export function startDigestor(partial: Partial<DigestorConfig> & { qdrantUrl: st
 
   timer = setInterval(() => {
     runBatch().catch((err) => {
-      console.warn(`[digestor] batch error: ${(err as Error).message}`);
+      console.warn(`[digestor] batch error: ${describeError(err)}`);
     });
   }, config.intervalMs);
 
