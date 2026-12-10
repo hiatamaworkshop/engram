@@ -10,8 +10,8 @@
   },
   "digestor": {
     "intervalMs": 600000,
-    "promotionThreshold": 3,
-    "promotionHitCount": 5,
+    "promotionThreshold": 2,
+    "promotionHitCount": 3,
     "decayPerBatch": 0.1,
     "ttlSeconds": 21600,
     "idleThresholdMs": 900000,

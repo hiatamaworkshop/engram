@@ -40,11 +40,11 @@ import { recordLifecycle, recordTick } from "./digest-log.js";
 
 export interface DigestorConfig {
   intervalMs: number;          // batch interval (default: 10min)
-  promotionThreshold: number;  // weight needed to promote to fixed (default: 3)
-  promotionHitCount: number;   // hitCount needed to promote to fixed (default: 5)
+  promotionThreshold: number;  // weight needed to promote to fixed (default: 2)
+  promotionHitCount: number;   // hitCount needed to promote to fixed (default: 3)
   decayPerBatch: number;       // BASE weight decay per batch tick for recent nodes (default: 0.1)
   ttlSeconds: number;          // initial TTL countdown for new nodes (default: 6h = 21600s)
-  idleThresholdMs: number;     // skip batch if no activity for this long (default: 30min)
+  idleThresholdMs: number;     // skip batch if no activity for this long (default: 30min; gateway.config.json sets 15min)
   fixedHalfLifeDays: number;   // half-life for fixed node decay in days (default: 60)
   fixedDemotionThreshold: number; // weight below this → fixed demoted to recent (default: 1.0)
   qdrantUrl: string;

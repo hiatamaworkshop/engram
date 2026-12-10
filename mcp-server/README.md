@@ -241,9 +241,9 @@ engram_push → [recent, weight:0, TTL:6h]
    → recent (TTL restart)
 ```
 
-- **Promotion**: weight >= 3 AND hitCount >= 5 → `fixed`
-- **Expiry**: TTL <= 0 AND weight <= 0 → deleted
-- **Soft demotion**: fixed nodes decay with a 60-day half-life. Below threshold → back to `recent` with fresh TTL. Recall resets the clock.
+- **Promotion**: weight >= 2 AND hitCount >= 3 → `fixed`
+- **Expiry**: TTL <= 0 AND weight < 1.0 (half the promotion weight) → deleted
+- **Soft demotion**: fixed nodes decay with a 60-day half-life. Below threshold → back to `recent` with fresh TTL. Recall bumps weight (+0.35/batch window), keeping the node alive.
 - **Flag**: Immediate demotion (urgent removal)
 
 ### Density-Based Dynamic Metabolism
@@ -283,7 +283,7 @@ Inactive projects hibernate (TTL frozen). Expired/demoted nodes are emitted to a
 | POST | `/feedback` | Weight signal |
 | POST | `/activate` | Add project to Digestor scope |
 | POST | `/deactivate` | Remove project from Digestor scope |
-| POST/GET | `/mcp` | Streamable HTTP MCP endpoint (same tools as stdio, for remote clients) |
+| POST/GET | `/mcp` | Streamable HTTP MCP endpoint (same tools as stdio except `engram_watch`, for remote clients) |
 | GET | `/scan/:projectId` | List nodes (?tag, ?status, ?sort) |
 | GET | `/status` | Store statistics |
 | GET | `/health` | Health check |

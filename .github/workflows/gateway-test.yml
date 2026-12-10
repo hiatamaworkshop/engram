@@ -6,10 +6,14 @@ on:
     branches: [main]
     paths:
       - 'gateway/**'
+      # tool-parity.test.ts reads the stdio server's tool definitions
+      - 'mcp-server/src/index.ts'
       - '.github/workflows/gateway-test.yml'
   pull_request:
     paths:
       - 'gateway/**'
+      # tool-parity.test.ts reads the stdio server's tool definitions
+      - 'mcp-server/src/index.ts'
       - '.github/workflows/gateway-test.yml'
   workflow_dispatch:
 

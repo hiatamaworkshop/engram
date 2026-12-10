@@ -5,6 +5,8 @@
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { judgeRecent, judgeFixed, computeDensity, DEFAULT_DIGESTOR_CONFIG, type DigestorConfig } from "./digestor.js";
 import type { UpperLayerPointPayload } from "./upper-layer/types.js";
 
@@ -62,6 +64,17 @@ describe("judgeFixed", () => {
   it("keeps a fixed node at the threshold or above", () => {
     const v = judgeFixed(node({ status: "fixed", weight: 1.01 }), cfg);
     assert.deepEqual(v, { kind: "update", weight: 1.01 });
+  });
+});
+
+describe("gateway.config.json", () => {
+  // The file overrode the promotion thresholds back to 3 / 5 after 2a9850d
+  // lowered the defaults to 2 / 3, so the lower values never ran (C6).
+  it("does not override the promotion thresholds away from the defaults", () => {
+    const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "..", "gateway.config.json"), "utf-8"));
+    const d = (file.digestor ?? {}) as Partial<DigestorConfig>;
+    assert.equal(d.promotionThreshold ?? cfg.promotionThreshold, cfg.promotionThreshold);
+    assert.equal(d.promotionHitCount ?? cfg.promotionHitCount, cfg.promotionHitCount);
   });
 });
 

@@ -50,7 +50,7 @@ export async function handleRecall(body: RecallRequest): Promise<RecallResponse>
  * For queryType "agent": if native exists, strip summary/content to reduce token cost.
  * For "human" or unset: return full result (backward compatible).
  */
-function maybeStripForAgent(
+export function maybeStripForAgent(
   result: RecallResult,
   queryType?: "human" | "agent",
 ): RecallResult {

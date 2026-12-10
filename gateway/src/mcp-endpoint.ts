@@ -27,6 +27,8 @@ import {
 import { touchProject } from "./digestor.js";
 import { handleIngest } from "./handlers/ingest.js";
 import { normalizeProjectId } from "./project-id.js";
+import { maybeStripForAgent } from "./handlers/recall.js";
+import { formatRecallDcp, formatScanDcp } from "./dcp-format.js";
 
 // ---- MCP Server instance ----
 
@@ -54,8 +56,9 @@ Set crossProject=true to search across ALL projects.`,
       limit: z.number().min(1).max(30).default(5).describe("Max results"),
       minWeight: z.number().optional().describe("Min weight filter"),
       status: z.enum(["recent", "fixed"]).optional().describe("Status filter"),
+      queryType: z.enum(["human", "agent"]).optional().describe("DCP: 'agent' returns native payload only (compact), 'human' returns full natural language. Default: human."),
     },
-    async ({ query, entryId, crossProject, projectId, limit, minWeight, status }) => {
+    async ({ query, entryId, crossProject, projectId, limit, minWeight, status, queryType }) => {
       try {
         if (entryId) {
           const node = await getNodeById(entryId);
@@ -90,6 +93,12 @@ Set crossProject=true to search across ALL projects.`,
 
         if (results.length === 0) {
           return { content: [{ type: "text" as const, text: `No results for "${query}".` }] };
+        }
+
+        // DCP compact output for agent consumers (same as the stdio server)
+        if (queryType === "agent") {
+          const stripped = results.map((r) => maybeStripForAgent(r, queryType));
+          return { content: [{ type: "text" as const, text: formatRecallDcp(stripped) }] };
         }
 
         const formatted = results.map((r, i) => [
@@ -225,14 +234,18 @@ Signals: outdated (-2), incorrect (-3), superseded (-2), merged (-1).`,
       status: z.enum(["recent", "fixed"]).optional(),
       limit: z.number().min(1).max(30).default(10),
       sort: z.enum(["recent", "weight"]).optional(),
+      format: z.enum(["human", "dcp"]).optional().describe("Output format: 'dcp' returns compact positional arrays. Default: human."),
     },
-    async ({ projectId: rawProjectId, tag, status, limit, sort }) => {
+    async ({ projectId: rawProjectId, tag, status, limit, sort, format }) => {
       const projectId = normalizeProjectId(rawProjectId);
       try {
         touchProject(projectId);
         const entries = await listNodes(projectId, limit, { tag, status, sort });
         if (entries.length === 0) {
           return { content: [{ type: "text" as const, text: `No entries for project:${projectId}.` }] };
+        }
+        if (format === "dcp") {
+          return { content: [{ type: "text" as const, text: formatScanDcp(entries) }] };
         }
         const lines = entries.map(e =>
           `[${e.id}] ${e.summary}\n    hits=${e.hitCount} w=${e.weight} status=${e.status} tags:${e.tags.join(", ") || "-"}`
