@@ -4,7 +4,9 @@
 # ============================================================
 # Reads Claude Code hook stdin, POSTs to ALL active receptor
 # HTTP endpoints. Each MCP process writes receptor.{pid}.port.
-# Failed endpoints are cleaned up (stale process detection).
+# A portfile is removed only when the connection is refused (curl
+# exit 7: nothing listens there any more). A timeout or any other
+# failure keeps it, so a receptor that is briefly slow stays reachable.
 # Non-blocking: curl with --max-time 1, silent failure.
 
 DISCOVERY_DIR="$HOME/.engram"
@@ -17,7 +19,8 @@ for portfile in "$DISCOVERY_DIR"/receptor.*.port; do
     printf '%s' "$INPUT" | curl -s -o /dev/null --max-time 1 \
       -X POST "http://127.0.0.1:${PORT}/receptor" \
       -H "Content-Type: application/json" \
-      -d @- 2>/dev/null || rm -f "$portfile" 2>/dev/null
+      -d @- 2>/dev/null
+    [ $? -eq 7 ] && rm -f "$portfile" 2>/dev/null
   ) &
 done
 wait 2>/dev/null

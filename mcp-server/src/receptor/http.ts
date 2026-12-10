@@ -8,7 +8,7 @@
 // The hook script is a dumb pipe (cat | curl). All parsing is in hook-payload.ts.
 
 import { createServer, request as httpRequest, type Server, type IncomingMessage, type ServerResponse } from "node:http";
-import { writeFileSync, unlinkSync, mkdirSync, readdirSync } from "node:fs";
+import { writeFileSync, unlinkSync, mkdirSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { ingestEvent, recordTurn, getState, getDebugSnapshot, flushWeightSnapshot, getPriorResult } from "./index.js";
 import { getSnapshots as personaGetSnapshots } from "./persona-snapshot.js";
@@ -37,6 +37,41 @@ function writeDiscovery(port: number): void {
   } catch (err) {
     console.error(`[engram] Failed to write discovery file: ${(err as Error).message}`);
   }
+}
+
+// ---- Discovery watch (primary only) ----
+// Hooks remove a portfile when its connection is refused, and a user may
+// delete ~/.engram by hand. The primary checks its own file and rewrites it
+// so hooks find the receptor again without an MCP restart. Secondaries own
+// no port and never write one.
+const DISCOVERY_CHECK_MS = parseInt(process.env.ENGRAM_DISCOVERY_CHECK_MS ?? "5000", 10);
+let _discoveryTimer: ReturnType<typeof setInterval> | null = null;
+
+/** Rewrite this primary's discovery file if it is missing. Returns true if rewritten. */
+export function ensureDiscovery(): boolean {
+  if (!_isPrimary || _boundPort === null) return false;
+  if (existsSync(DISCOVERY_FILE)) return false;
+  writeDiscovery(_boundPort);
+  console.error(`[engram] Discovery file was missing — rewrote ${DISCOVERY_FILE}`);
+  return true;
+}
+
+function startDiscoveryWatch(): void {
+  if (_discoveryTimer) return;
+  _discoveryTimer = setInterval(ensureDiscovery, DISCOVERY_CHECK_MS);
+  _discoveryTimer.unref();
+}
+
+function stopDiscoveryWatch(): void {
+  if (_discoveryTimer) {
+    clearInterval(_discoveryTimer);
+    _discoveryTimer = null;
+  }
+}
+
+/** Port this instance listens on, or null when it is not primary. */
+export function getReceptorPort(): number | null {
+  return _boundPort;
 }
 
 /** Remove discovery file on shutdown. */
@@ -251,6 +286,7 @@ function attemptBind(): Promise<boolean> {
       _boundPort = (_server!.address() as { port: number }).port;
       _isPrimary = true;
       writeDiscovery(_boundPort);
+      startDiscoveryWatch();
       resolve(true);
     });
     _server.on("error", (err: NodeJS.ErrnoException) => {
@@ -395,6 +431,7 @@ export function stopReceptorHttp(): void {
     clearTimeout(_bgPromoteTimer);
     _bgPromoteTimer = null;
   }
+  stopDiscoveryWatch();
   if (_server) {
     _server.close();
     _server = null;

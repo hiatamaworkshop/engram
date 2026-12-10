@@ -26,7 +26,10 @@ for portfile in "$DISCOVERY_DIR"/receptor.*.port; do
     printf '%s' "$PAYLOAD" | curl -s -o /dev/null --max-time 1 \
       -X POST "http://127.0.0.1:${PORT}/turn" \
       -H "Content-Type: application/json" \
-      -d @- 2>/dev/null || rm -f "$portfile" 2>/dev/null
+      -d @- 2>/dev/null
+    # Remove the portfile only on connection refused (curl exit 7);
+    # keep it on a timeout. Same rule as engram-receptor-hook.sh.
+    [ $? -eq 7 ] && rm -f "$portfile" 2>/dev/null
   ) &
 done
 wait 2>/dev/null
