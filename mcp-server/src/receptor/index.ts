@@ -6,17 +6,17 @@
 // Three-layer neuron model: A (flow gate) + B (emotion) + C (meta).
 // engram index.ts imports only this file.
 
-import type { NormalizedEvent, ReceptorState, EmotionVector, EmotionAxis, FireSignal, AgentState } from "./types.js";
+import type { ReceptorState, EmotionVector, EmotionAxis, FireSignal, AgentState, PatternKind } from "./types.js";
 import { ZERO_EMOTION } from "./types.js";
 import { normalize, type RawHookEvent } from "./ingest/normalizer.js";
-import { PathHeatmap } from "./sense/heatmap.js";
-import { Commander } from "./sense/commander.js";
+import type { PathHeatmap } from "./sense/heatmap.js";
 import {
-  EmotionAccumulator, computeImpulse, generateSignals, resetHoldState,
+  computeImpulse, generateSignals, resetHoldState,
   formatSignals, getHoldSummary,
 } from "./sense/emotion.js";
-import { AmbientEstimator } from "./sense/ambient.js";
-import { MetaNeuron } from "./sense/meta.js";
+import { ReceptorScope, ScopeTable, SCOPE_IDLE_MS, SCOPE_MAX } from "./scope.js";
+import { detectProjectId, normalizeProjectId } from "../project-id.js";
+import { UNKNOWN_PROJECT } from "./ingest/project-tally.js";
 import { recordForLabel, recordDirectives, sampleForLabel, clearLabelSampler } from "./record/labels.js";
 import { matchDirectives } from "./ingest/intent.js";
 import {
@@ -24,22 +24,22 @@ import {
   type ScoredMethod,
 } from "./dispatch/passive.js";
 import { detectStaleness } from "../pre-neuron/staleness-detector.js";
-import { formatPreNeuronStatus } from "../pre-neuron/index.js";
+import { formatPreNeuronStatus, formatPreNeuronDcp, skipPreNeuronAlerts } from "../pre-neuron/index.js";
 import { stopReceptorHttp } from "./ingest/http.js";
 import { applyLearnedDelta } from "./sense/learn.js";
 import { effectiveDelta } from "./sense/delta.js";
 import { buildPackage, savePackage, loadPackage } from "./experience/experience-package.js";
-import { observeEvent as observeAdoption, closeAdoption, clearAdoption } from "./record/adoption.js";
+import { observeEvent as observeAdoption, closeAdoption, clearAdoption, setDeliveryCarrier } from "./record/adoption.js";
 
-// ---- Singleton state ----
+// ---- Watch state (process-wide) ----
+// Everything learned from events lives in per-project scopes (scope.ts).
 
 let _watching = false;
 let _startedAt: number | null = null;
 let _eventCount = 0;
-let _lastEmotion: EmotionVector = { ...ZERO_EMOTION };
-let _lastSignals: FireSignal[] = [];
-let _lastEvent: NormalizedEvent | undefined;
 let _priorResult: PriorResult | null = null;
+/** Persona read at watch start; applied to every scope as it is created (§6: one persona). */
+let _priorPersona: import("./experience/persona-prior.js").ReadPriorResult | null = null;
 let _learnMode = false;
 let _personaMode = false;
 let _priorBlockMode = false;
@@ -50,13 +50,126 @@ export interface WatchOptions {
   priorBlock?: boolean;
 }
 
-const heatmap = new PathHeatmap();
-const commander = new Commander();
-const ambient = new AmbientEstimator();
-const metaNeuron = new MetaNeuron();
-const accumulator = new EmotionAccumulator();
+// ---- Priority project and scopes ----
+// Stage a (docs/RECEPTOR_PROJECT_SCOPE.md §5.4): the priority project is this
+// instance's own (ctx.defaultProjectId, set by engram's index.ts). Only its
+// scope presents; every scope records.
+
+function defaultPriority(): string {
+  const env = process.env.ENGRAM_PROJECT_ID;
+  return env ? normalizeProjectId(env) : detectProjectId();
+}
+
+const _scopes = new ScopeTable(defaultPriority(), {
+  onCreate: (scope) => {
+    scope.heatmap.setExpireHandler((vectors) => writeIndexVectors(scope.projectId, vectors));
+    if (_priorPersona) applyPriorPersona(_priorPersona, scope.ambient);
+  },
+  onDrop: (scope) => {
+    if (scope.heatmap.totalHits > 0) flushHeatmap(scope);
+  },
+});
+
+/** Set the project whose scope presents. Called once at startup. */
+export function setPriorityProject(projectId: string | undefined): void {
+  if (!projectId) return;
+  _scopes.setPriority(normalizeProjectId(projectId));
+}
+
+export function getPriorityProject(): string {
+  return _scopes.priority;
+}
+
+/**
+ * Make another project the priority (stage b, §5.4). What belongs to the old
+ * priority's presentation is closed: open adoption windows, queued
+ * recommendations, the subsystem FIFO, unseen pre-neuron alerts and the label
+ * window. The old scope stays and may expire; the new one is created on demand.
+ */
+export function switchPriority(projectId: string): string {
+  const id = normalizeProjectId(projectId);
+  const old = _scopes.priority;
+  if (id === old) return `Priority: ${id} (unchanged)`;
+  closeAdoption("priority switched");
+  clearAdoption();
+  drainRecommendations();
+  clearSubsystem();
+  skipPreNeuronAlerts();
+  clearLabelSampler();
+  _scopes.setPriority(id);
+  return `Priority: ${old} → ${id}`;
+}
+
+type PresentationRow = [string, string, string, string];
+
+/**
+ * Drain what the receptor shows to the agent (hotmemo layers 5–7) for one
+ * engram instance. Only an instance of the priority project gets anything:
+ * the first one to ask consumes it (C3 decision, 2026-12-11).
+ * carrierObserved: false when the carrying tool call is not a memory event
+ * (engram_status), which adoption needs to know.
+ */
+export function drainPresentation(projectId: string | undefined, carrierObserved: boolean): PresentationRow[] {
+  if (!projectId) return [];
+  const id = normalizeProjectId(projectId);
+  if (id !== _scopes.priority || id === UNKNOWN_PROJECT) return [];
+  setDeliveryCarrier(carrierObserved);
+  return [
+    ...drainRecommendationsDcp(),
+    ...formatSubsystemDcp(),
+    ...formatPreNeuronDcp(),
+  ];
+}
+
+export interface WatchCommand {
+  action?: "start" | "stop" | "status";
+  learn?: boolean;
+  persona?: boolean;
+  priorBlock?: boolean;
+  /** Project to make the priority, already resolved by the caller. */
+  priority?: string;
+}
+
+/** engram_watch on the primary, local or forwarded from a secondary over HTTP. */
+export function runWatchCommand(cmd: WatchCommand): string {
+  const parts: string[] = [];
+  if (cmd.priority) parts.push(switchPriority(cmd.priority));
+  if (cmd.action === "start" || cmd.action === "stop") {
+    const isStart = cmd.action === "start";
+    const opts = isStart ? { learn: cmd.learn, persona: cmd.persona, priorBlock: cmd.priorBlock } : undefined;
+    parts.push(setWatch(isStart, opts).message);
+    return parts.join("\n");
+  }
+  parts.push(formatState());
+  return parts.join("\n\n");
+}
+
+/** The priority scope: what status, swapLens and the experience layer read. */
+function primaryScope(): ReceptorScope {
+  return _scopes.priorityScope();
+}
+
+/** Inspection (tests, status): a scope's emotion, signals, event count and top paths. */
+export function getScopeState(projectId: string): {
+  eventCount: number; emotion: EmotionVector; signals: FireSignal[]; topPaths: string[];
+} | null {
+  const scope = _scopes.get(projectId);
+  if (!scope) return null;
+  return {
+    eventCount: scope.eventCount,
+    emotion: { ...scope.lastEmotion },
+    signals: [...scope.lastSignals],
+    topPaths: scope.heatmap.topPaths(10).map(p => p.path),
+  };
+}
+
+/** Projects with a live scope, most recently seen first. */
+export function listScopes(): string[] {
+  return _scopes.list().map(s => s.projectId);
+}
 
 // ---- Signal listeners (connection targets register here) ----
+// Listeners hear the priority scope only: they are a presentation path.
 
 type SignalListener = (signals: FireSignal[]) => void;
 const _listeners: SignalListener[] = [];
@@ -66,10 +179,10 @@ export function onSignal(listener: SignalListener): void {
 }
 
 // ---- Passive receptor (interpretation layer) ----
-// Registered as built-in listener. Scores methods from receptor-rules.json.
-_listeners.push(onFireSignals);
-// Human-label sampling (§7): keep the window behind agent-visible dispatches
-onDispatch((fired) => sampleForLabel(fired, _lastSignals));
+// Called per scope from ingestEvent(). Human-label sampling (§7) keeps the
+// window behind agent-visible dispatches; passive.ts calls dispatch listeners
+// for the presenting scope only, which is the priority scope.
+onDispatch((fired) => sampleForLabel(fired, primaryScope().lastSignals));
 
 // Re-export passive receptor API for hotmemo integration
 export { formatRecommendations, drainRecommendations, drainRecommendationsDcp, drainAutoQueue };
@@ -83,6 +196,12 @@ export interface ExecutorContext {
   topPaths: string[];
   emotion: EmotionVector;
   agentState: AgentState;
+  /** Project of the scope whose fire queued the method. Records carry it. */
+  projectId: string;
+  /** false: the scope presents nothing; routeOutput drops presentation targets. */
+  present: boolean;
+  pattern: PatternKind;
+  entropy: number;
 }
 
 // Re-export registry API so callers can register executors via receptor/index
@@ -120,6 +239,7 @@ import {
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { RECEPTOR_OUTPUT_DIR } from "./data-dir.js";
+import { formatProjectTally } from "./ingest/project-tally.js";
 
 // ---- Load project metadata for Sphere Facade routing ----
 // Imported (not read with fs) so tsc copies the JSON into dist/.
@@ -131,15 +251,24 @@ setProjectMeta(buildProjectMeta(projectMetaFile, process.env.ENGRAM_FACADE_URL))
 // Overwrite (not append) — always reflects current session state.
 
 const HEATMAP_FLUSH_MIN_MS = 300_000; // minimum 5min between flushes
-let _lastHeatmapFlush = 0;
 const _heatmapSinkDir = RECEPTOR_OUTPUT_DIR;
-const _heatmapSinkPath = path.join(_heatmapSinkDir, "heatmap.json");
 
-function flushHeatmap(): void {
+/**
+ * heatmap.json is the priority project's: persona-prior reads it for the next
+ * session's Prior Block. Other projects write heatmap-<projectId>.json.
+ */
+function heatmapSinkPath(scope: ReceptorScope): string {
+  if (_scopes.isPriority(scope.projectId)) return path.join(_heatmapSinkDir, "heatmap.json");
+  const safe = scope.projectId.replace(/[^A-Za-z0-9._-]/g, "_");
+  return path.join(_heatmapSinkDir, `heatmap-${safe}.json`);
+}
+
+function flushHeatmap(scope: ReceptorScope): void {
+  const heatmap = scope.heatmap;
   try {
     const snapshot = heatmap.snapshot(15);
     fs.mkdirSync(_heatmapSinkDir, { recursive: true });
-    fs.writeFileSync(_heatmapSinkPath, JSON.stringify(snapshot, null, 2) + "\n");
+    fs.writeFileSync(heatmapSinkPath(scope), JSON.stringify(snapshot, null, 2) + "\n");
   } catch (err) {
     console.error("[receptor] heatmap sink error:", err);
   }
@@ -161,10 +290,11 @@ function flushHeatmap(): void {
 
 const _indexVectorSinkPath = path.join(_heatmapSinkDir, "index-vectors.jsonl");
 
-heatmap.setExpireHandler((vectors) => {
+/** Expire handler of every scope's heatmap: each vector carries its project. */
+function writeIndexVectors(projectId: string, vectors: { trapCount: number }[]): void {
   try {
     fs.mkdirSync(_heatmapSinkDir, { recursive: true });
-    const lines = vectors.map((v) => JSON.stringify(v)).join("\n") + "\n";
+    const lines = vectors.map((v) => JSON.stringify({ ...v, projectId })).join("\n") + "\n";
     fs.appendFileSync(_indexVectorSinkPath, lines);
     const trapped = vectors.filter((v) => v.trapCount > 0);
     if (trapped.length > 0) {
@@ -173,7 +303,7 @@ heatmap.setExpireHandler((vectors) => {
   } catch (err) {
     console.error("[receptor] index vector sink error:", err);
   }
-});
+}
 
 // ---- Internal executor: path_suggest ----
 // Reads heatmap directly (no external dependency). Output via routeOutput.
@@ -181,7 +311,7 @@ heatmap.setExpireHandler((vectors) => {
 _regExec("path_suggest", {
   type: "internal",
   handler: async (method, context) => {
-    const top = heatmap.topPaths(10);
+    const top = _scopes.get(context.projectId)?.heatmap.topPaths(10) ?? [];
     if (top.length === 0) return;
 
     const raw = JSON.stringify(top);
@@ -191,6 +321,8 @@ _regExec("path_suggest", {
       agentState: context.agentState,
       raw,
       output: method.action.output as OutputConfig | undefined,
+      projectId: context.projectId,
+      present: context.present,
     });
     console.error(`[receptor] path_suggest: ${top.length} paths`);
   },
@@ -207,12 +339,14 @@ _regExec("action_logger", {
       topPaths: context.topPaths,
       emotion: context.emotion,
       agentState: context.agentState,
-      pattern: commander.shortSnapshot().pattern,
-      entropy: heatmap.entropy(),
+      pattern: context.pattern,
+      entropy: context.entropy,
       techStack: meta?.techStack,
-      projectId: process.env.ENGRAM_PROJECT_ID || undefined,
+      projectId: context.projectId,
     };
-    await recordAction(snap);
+    // Transitions are per project; a dropped scope starts its track afresh.
+    const track = _scopes.get(context.projectId)?.keypoints;
+    await recordAction(snap, track);
   },
 });
 
@@ -226,8 +360,8 @@ _regExec("future_probe", {
       topPaths: context.topPaths,
       emotion: context.emotion,
       agentState: context.agentState,
-      entropy: heatmap.entropy(),
-      projectId: process.env.ENGRAM_PROJECT_ID || undefined,
+      entropy: context.entropy,
+      projectId: context.projectId,
     };
 
     const query = await buildQuery(probeCtx);
@@ -243,6 +377,8 @@ _regExec("future_probe", {
       agentState: context.agentState,
       raw,
       output: method.action.output as OutputConfig | undefined,
+      projectId: context.projectId,
+      present: context.present,
     });
     console.error(`[receptor] future_probe: ${results.length} predictions (α=${query.alpha.toFixed(2)})`);
 
@@ -265,14 +401,18 @@ export function formatSubsystemForHotmemo(): string {
 }
 
 /** Drain auto queue and dispatch via registry. Non-blocking (fire-and-forget). */
-function executeAutoQueue(): void {
+function executeAutoQueue(scope: ReceptorScope, present: boolean): void {
   const queue = drainAutoQueue();
   if (queue.length === 0) return;
 
   const context: ExecutorContext = {
-    topPaths: heatmap.topPaths(5).map(p => p.path),
-    emotion: { ..._lastEmotion },
-    agentState: metaNeuron.state,
+    topPaths: scope.heatmap.topPaths(5).map(p => p.path),
+    emotion: { ...scope.lastEmotion },
+    agentState: scope.metaNeuron.state,
+    projectId: scope.projectId,
+    present,
+    pattern: scope.commander.shortSnapshot().pattern,
+    entropy: scope.heatmap.entropy(),
   };
 
   for (const method of queue) {
@@ -284,9 +424,13 @@ function executeAutoQueue(): void {
 
 // ---- Turn tracking ----
 
-/** Record a turn boundary event from UserPromptSubmit / Stop hooks. */
-export function recordTurn(type: "user" | "agent"): void {
-  commander.recordTurn(type);
+/**
+ * Record a turn boundary event from UserPromptSubmit / Stop hooks, in the
+ * scope of its project (the priority project when not given).
+ */
+export function recordTurn(type: "user" | "agent", projectId?: string): void {
+  if (!_watching) return;
+  _scopes.touch(projectId ?? _scopes.priority).commander.recordTurn(type);
 }
 
 // ---- Lens swap API ----
@@ -306,15 +450,16 @@ export function swapLens(persona: import("./experience/persona-snapshot.js").Per
     return { applied: false, reason: "Receptor not watching" };
   }
 
-  // Clean swap: reset emotion state
-  accumulator.clear();
-  ambient.clear();
-  _lastEmotion = { ...ZERO_EMOTION };
-  _lastSignals = [];
-  resetHoldState();
+  // Clean swap: reset emotion state of the priority scope (the one presenting)
+  const scope = primaryScope();
+  scope.accumulator.clear();
+  scope.ambient.clear();
+  scope.lastEmotion = { ...ZERO_EMOTION };
+  scope.lastSignals = [];
+  resetHoldState(scope.hold);
 
   // Apply new lens
-  const result = applyLens(persona, ambient);
+  const result = applyLens(persona, scope.ambient);
 
   if (result.applied) {
     _priorResult = {
@@ -345,8 +490,6 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
     _priorBlockMode = opts?.priorBlock ?? false;
     _startedAt = Date.now();
     _eventCount = 0;
-    _lastEmotion = { ...ZERO_EMOTION };
-    _lastSignals = [];
     // Phase 1: Read all prior data BEFORE clear — files are truncated by clear*()
     // Only load if persona or priorBlock mode is enabled
     const wantPersona = _personaMode;
@@ -362,13 +505,11 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
     const priorHotPaths = (wantPrior && !pkg) ? loadHeatmapSnapshot() : null;
     const priorMethodCounts = (wantPrior && !pkg) ? loadCommanderCounts() : null;
 
-    // Phase 2: Clear all state + truncate JSONL files for new session
-    heatmap.clear();
-    commander.clear();
-    ambient.clear();
-    metaNeuron.clear();
-    accumulator.clear();
-    resetHoldState();
+    // Phase 2: Clear all state + truncate JSONL files for new session.
+    // Scopes left from an earlier watch are dropped without a flush: the
+    // stop that ended it already flushed them.
+    _priorPersona = null;
+    _scopes.clear();
     clearSubsystem();
     clearActionLogger();
     clearFutureProbe();
@@ -376,10 +517,11 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
     clearSessionPoints();
     clearAdoption();
     clearLabelSampler();
-    _lastHeatmapFlush = 0;
 
-    // Phase 3: Apply prior persona to fresh ambient
-    _priorResult = applyPriorPersona(priorPersona, ambient);
+    // Phase 3: Apply prior persona to the priority scope's fresh ambient,
+    // and to every other scope as it is created (one persona, §6).
+    _priorResult = applyPriorPersona(priorPersona, primaryScope().ambient);
+    if (priorPersona.persona) _priorPersona = priorPersona;
     if (priorPoints) {
       _priorResult.sessionArc = summarizeSessionArc(priorPoints);
       console.error(
@@ -427,14 +569,17 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
     // Capture session data BEFORE stop (files are still intact)
     const currentSessionPoints = loadSessionPoints();
     const currentWeights = loadWeightSnapshot();
-    const currentHotPaths = heatmap.topPaths(10);
-    const currentMethodCounts = commander.sessionSnapshot().counts;
+    const primary = primaryScope();
+    const currentHotPaths = primary.heatmap.topPaths(10);
+    const currentMethodCounts = primary.commander.sessionSnapshot().counts;
 
     // Stop session point recording
     stopSessionPoints();
     closeAdoption();
-    // Final heatmap flush before stop
-    if (heatmap.totalHits > 0) flushHeatmap();
+    // Final heatmap flush of every scope before stop
+    for (const scope of _scopes.list()) {
+      if (scope.heatmap.totalHits > 0) flushHeatmap(scope);
+    }
     // Save commander session counts for next session's Prior Block
     saveCommanderCounts(currentMethodCounts);
     const elapsed = _startedAt ? Math.round((Date.now() - _startedAt) / 1000) : 0;
@@ -493,7 +638,7 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
             stateFlow,
             valenceBalance,
             meanIntensity,
-            process.env.ENGRAM_PROJECT_ID || undefined,
+            _scopes.priority,
           );
           savePackage(pkg);
           pkgMsg = ` Package saved.`;
@@ -519,24 +664,34 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
   };
 }
 
-/** Ingest a raw hook event. Called from hook shell script via HTTP or internal. */
-export function ingestEvent(raw: RawHookEvent): void {
+/**
+ * Ingest a raw hook event into the scope of its project (the priority
+ * project when not given). Called from the hook HTTP listener or internally.
+ */
+export function ingestEvent(raw: RawHookEvent, projectId?: string): void {
   if (!_watching) return;
+
+  const scope = _scopes.touch(projectId ?? _scopes.priority);
+  // Only the priority scope presents and feeds the experience layer
+  // (directives, labels, adoption, session points, persona, pre-neuron).
+  // "unknown" (no cwd) is never the priority unless it was set so.
+  const present = _scopes.isPriority(scope.projectId) && scope.projectId !== UNKNOWN_PROJECT;
 
   // Directive terms are read before normalize(): short prompts ("stop",
   // "continue") fall under the length cutoff but are exactly the directives.
-  if (raw.tool_name === "UserPromptSubmit" && raw.prompt_content) {
+  if (present && raw.tool_name === "UserPromptSubmit" && raw.prompt_content) {
     recordDirectives(matchDirectives(raw.prompt_content));
   }
 
-  const event = normalize(raw);
+  const event = normalize(raw, scope.normalizer);
   if (!event) return;
 
   _eventCount++;
-  _lastEvent = event;
+  scope.eventCount++;
+  const { heatmap, commander, ambient, metaNeuron, accumulator } = scope;
 
   // Track cumulative work time for SessionPoint recording
-  updateWorkTime(event.ts);
+  if (present) updateWorkTime(event.ts);
 
   // Feed to subsystems
   // Dialogue input: skip heatmap and staleness (no file path involved)
@@ -548,11 +703,14 @@ export function ingestEvent(raw: RawHookEvent): void {
     heatmap.record(event);
   }
   commander.record(event);
-  observeAdoption(event, commander.shortSnapshot().pattern);
-  recordForLabel(event);
+  if (present) {
+    observeAdoption(event, commander.shortSnapshot().pattern);
+    recordForLabel(event);
+  }
 
-  // Pre-neuron monitor: staleness check (fire-and-forget, after record)
-  if (touchesPath && event.path && (event.action === "file_read" || event.action === "file_edit")) {
+  // Pre-neuron monitor: staleness check (fire-and-forget, after record).
+  // Its alerts go to hotmemo, so only the presenting scope runs it.
+  if (present && touchesPath && event.path && (event.action === "file_read" || event.action === "file_edit")) {
     const normalizedPath = event.path.replace(/\\/g, "/").split("/").filter(Boolean).join("/");
     detectStaleness(normalizedPath, heatmap);
   }
@@ -563,10 +721,10 @@ export function ingestEvent(raw: RawHookEvent): void {
   const impulse = computeImpulse(shortSnap, sessionMeta, event, heatmap);
 
   // Accumulate with time decay (stateful — all axes decay toward 0)
-  _lastEmotion = accumulator.update(impulse, event.ts);
+  scope.lastEmotion = accumulator.update(impulse, event.ts);
 
   // Update ambient baseline (EMA tracking)
-  ambient.update(_lastEmotion, event.ts);
+  ambient.update(scope.lastEmotion, event.ts);
 
   // Heatmap shift → baseline reset (volumechange → recalibration)
   const shift = heatmap.detectShift();
@@ -576,65 +734,76 @@ export function ingestEvent(raw: RawHookEvent): void {
 
   // Meta neuron C: derive state + adjust ambient field (before signal generation)
   // observe() records previous cycle's signals into FIFO; process() derives current state
-  metaNeuron.observe(_lastSignals);
-  metaNeuron.process(_lastEmotion, shortSnap.pattern, ambient, ambient.isSilenced);
+  metaNeuron.observe(scope.lastSignals);
+  metaNeuron.process(scope.lastEmotion, shortSnap.pattern, ambient, ambient.isSilenced);
 
   // Generate fire signals with dynamic thresholds + hold/release (B neuron output)
   // Signals carry full context: emotion vector + agentState + pattern
-  _lastSignals = generateSignals(_lastEmotion, ambient, {
+  scope.lastSignals = generateSignals(scope.lastEmotion, ambient, {
     agentState: metaNeuron.state,
     pattern: shortSnap.pattern,
-  });
+  }, scope.hold);
+  const signals = scope.lastSignals;
 
   // Meta: flow disruption (spike during flow → push flow down)
-  const disruptions = metaNeuron.checkFlowDisruption(_lastEmotion, _lastSignals);
+  const disruptions = metaNeuron.checkFlowDisruption(scope.lastEmotion, signals);
   for (const d of disruptions) {
     accumulator.disrupt(d.axis, d.delta);
   }
   if (disruptions.length > 0) {
-    _lastEmotion = accumulator.values;
+    scope.lastEmotion = accumulator.values;
   }
 
-  // Persona: capture snapshot on positive signals only (passive)
-  if (_lastSignals.length > 0) {
-    personaCaptureSnapshot(_lastSignals, _lastEmotion, metaNeuron.state, shortSnap.pattern, ambient, heatmap.entropy());
-  }
+  if (signals.length > 0) {
+    if (present) {
+      // Persona: capture snapshot on positive signals only (passive)
+      personaCaptureSnapshot(signals, scope.lastEmotion, metaNeuron.state, shortSnap.pattern, ambient, heatmap.entropy());
+      // SessionPoint: record ALL signals (good/bad/neutral) for experience trace.
+      // learn reads these, so it counts the priority project's fires only (§6).
+      recordSessionPoints(signals);
+    }
 
-  // SessionPoint: record ALL signals (good/bad/neutral) for experience trace
-  if (_lastSignals.length > 0) {
-    recordSessionPoints(_lastSignals);
-  }
+    // Passive receptor: score methods with this scope's refractory state.
+    // A scope that does not present drops notify methods and presentation targets.
+    try {
+      onFireSignals(signals, { state: scope.passive, present });
+    } catch (err) {
+      console.error("[receptor] passive error:", err);
+    }
 
-  // Notify listeners (connection targets)
-  if (_lastSignals.length > 0) {
-    for (const listener of _listeners) {
-      try {
-        listener(_lastSignals);
-      } catch {
-        // listeners must not crash receptor
+    // Notify listeners (connection targets): presentation only
+    if (present) {
+      for (const listener of _listeners) {
+        try {
+          listener(signals);
+        } catch {
+          // listeners must not crash receptor
+        }
       }
     }
 
     // Method resolver: execute auto queue (fire-and-forget)
-    executeAutoQueue();
+    executeAutoQueue(scope, present);
   }
 
   // Periodic heatmap flush to file (time-gated, not event-count)
   const now = Date.now();
-  if (now - _lastHeatmapFlush >= HEATMAP_FLUSH_MIN_MS) {
-    _lastHeatmapFlush = now;
-    flushHeatmap();
+  if (now - scope.lastHeatmapFlush >= HEATMAP_FLUSH_MIN_MS) {
+    scope.lastHeatmapFlush = now;
+    flushHeatmap(scope);
   }
 }
 
 /** Get current receptor state (for engram_watch status). */
+/** Watch state, with the emotion and signals of the priority scope. eventCount spans all scopes. */
 export function getState(): ReceptorState {
+  const scope = _scopes.get(_scopes.priority);
   return {
     watching: _watching,
     startedAt: _startedAt,
     eventCount: _eventCount,
-    lastEmotion: { ..._lastEmotion },
-    signals: [..._lastSignals],
+    lastEmotion: scope ? { ...scope.lastEmotion } : { ...ZERO_EMOTION },
+    signals: scope ? [...scope.lastSignals] : [],
   };
 }
 
@@ -717,13 +886,31 @@ function fmtHeatmapTree(hmap: PathHeatmap, maxLeaves = 5): string {
   return lines.join("\n");
 }
 
+/** Scope list: * marks the priority (the one presenting). */
+function formatScopes(now: number = Date.now()): string[] {
+  _scopes.expire(now);
+  const scopes = _scopes.list();
+  const width = Math.max(...scopes.map(s => s.projectId.length), 1);
+  return [
+    `Scopes: ${scopes.length}  (drop after ${Math.round(SCOPE_IDLE_MS / 60_000)}m idle, max ${SCOPE_MAX})`,
+    ...scopes.map(s => {
+      const mark = _scopes.isPriority(s.projectId) ? "*" : " ";
+      const ago = fmtElapsed(Math.max(0, Math.round((now - s.lastSeenAt) / 1000)));
+      return `  ${mark} ${s.projectId.padEnd(width)}  ${String(s.eventCount).padStart(5)} events  last ${ago} ago  ${s.metaNeuron.state}`;
+    }),
+  ];
+}
+
 /** Format state for MCP tool response — three-layer neuron monitor. */
 export function formatState(): string {
   const state = getState();
   if (!state.watching) {
-    return "Receptor: OFF\nUse engram_watch(action='start') to begin monitoring.";
+    return "Receptor: OFF\nUse engram_watch(action='start') to begin monitoring.\n\n" +
+      formatProjectTally().join("\n");
   }
 
+  const scope = primaryScope();
+  const { commander, ambient, heatmap, metaNeuron } = scope;
   const elapsed = state.startedAt ? Math.round((Date.now() - state.startedAt) / 1000) : 0;
   const shortSnap = commander.shortSnapshot();
   const mediumSnap = commander.mediumSnapshot();
@@ -732,6 +919,7 @@ export function formatState(): string {
   // ---- Header ----
   const lines: string[] = [
     `Receptor: ON  ${fmtElapsed(elapsed)}  ${state.eventCount} events  ${rate}/min`,
+    `Priority: ${scope.projectId}  (the sections below are its scope)`,
   ];
 
   // ---- A: Flow gate (hard neuron) ----
@@ -747,7 +935,7 @@ export function formatState(): string {
   lines.push("[B] Emotion");
 
   const axes: EmotionAxis[] = ["frustration", "seeking", "confidence", "fatigue", "flow"];
-  const holdSummary = getHoldSummary();
+  const holdSummary = getHoldSummary(scope.hold);
 
   for (const axis of axes) {
     const val = state.lastEmotion[axis];
@@ -844,6 +1032,12 @@ export function formatState(): string {
     lines.push("");
     lines.push("** silence gate active **");
   }
+
+  // ---- Scopes (C2) and arrivals per project (C1) ----
+  lines.push("");
+  lines.push(...formatScopes());
+  lines.push("");
+  lines.push(...formatProjectTally());
 
   return lines.join("\n");
 }

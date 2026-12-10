@@ -120,10 +120,23 @@ interface ReceptorMark {
   emotion: EmotionVector;
   ts: number;
 }
-const _receptorState: Record<string, ReceptorMark> = {};
 
-/** Emotion of the best-matching signal per method (set during evaluate, consumed by dispatch). */
-const _evalEmotions: Map<string, EmotionVector> = new Map();
+/**
+ * Refractory state of one receptor scope (one project). Each scope keeps its
+ * own, so one project's fires never suppress another's. The default serves
+ * callers that pass none (tests, dev tools).
+ */
+export interface PassiveState {
+  receptorState: Record<string, ReceptorMark>;
+  /** Emotion of the best-matching signal per method (set during evaluate, consumed by dispatch). */
+  evalEmotions: Map<string, EmotionVector>;
+}
+
+export function createPassiveState(): PassiveState {
+  return { receptorState: {}, evalEmotions: new Map() };
+}
+
+const _defaultState: PassiveState = createPassiveState();
 
 /** Accumulated recommendations (notify mode). FIFO — oldest entry dropped when full. */
 const PENDING_MAX = 3;
@@ -145,12 +158,13 @@ let _pending: ScoredMethod[] = [];
  * Returns: suppression factor (0 = fully suppressed, 1 = fully receptive).
  */
 function receptorSuppression(
+  st: PassiveState,
   methodId: string,
   signalKind: string,
   frequency: string,
   now: number,
 ): number {
-  const state = _receptorState[methodId];
+  const state = st.receptorState[methodId];
   if (!state) return 1.0; // never fired — fully receptive
 
   const cooldown = RECENCY_COOLDOWN[frequency] ?? RECENCY_COOLDOWN.low;
@@ -183,12 +197,12 @@ function receptorSuppression(
  * Blend the incoming signal's emotion into the receptor's state (simple average).
  * Decays existing state to present time before blending.
  */
-function blendReceptor(methodId: string, signalEmotion: EmotionVector, now: number, frequency: string): void {
+function blendReceptor(st: PassiveState, methodId: string, signalEmotion: EmotionVector, now: number, frequency: string): void {
   const cooldown = RECENCY_COOLDOWN[frequency] ?? RECENCY_COOLDOWN.low;
 
   // Decay existing state to present time
   let current: EmotionVector;
-  const existing = _receptorState[methodId];
+  const existing = st.receptorState[methodId];
   if (existing) {
     const elapsed = now - existing.ts;
     const remaining = Math.max(0, 1 - elapsed / cooldown);
@@ -206,7 +220,7 @@ function blendReceptor(methodId: string, signalEmotion: EmotionVector, now: numb
     blended[axis] = (current[axis] + signalEmotion[axis]) / 2;
   }
 
-  _receptorState[methodId] = { emotion: blended, ts: now };
+  st.receptorState[methodId] = { emotion: blended, ts: now };
 }
 
 // ---- Scoring ----
@@ -220,12 +234,12 @@ function stateMatch(trigger: MethodTrigger, agentState: string): number {
   return trigger.states.includes(agentState) ? 1.0 : STATE_MISMATCH_FACTOR;
 }
 
-function scoreMethod(method: MethodDef, signal: FireSignal): number {
+function scoreMethod(st: PassiveState, method: MethodDef, signal: FireSignal): number {
   const sm = signalMatch(method.trigger, signal.kind);
   if (sm === 0) return 0; // fast path — no match, no score
 
   const suppression = receptorSuppression(
-    method.id, signal.kind, method.trigger.frequency, signal.ts,
+    st, method.id, signal.kind, method.trigger.frequency, signal.ts,
   );
 
   const delta = learnedDelta(signal.kind);
@@ -245,10 +259,10 @@ function scoreMethod(method: MethodDef, signal: FireSignal): number {
  * Returns threshold-exceeding methods sorted by score (descending).
  * Multiple methods can fire simultaneously (no argmax).
  */
-function evaluate(signals: FireSignal[]): ScoredMethod[] {
+function evaluate(st: PassiveState, signals: FireSignal[]): ScoredMethod[] {
   const flowActive = signals.some(s => s.kind === "flow_active");
 
-  _evalEmotions.clear();
+  st.evalEmotions.clear();
   const results: ScoredMethod[] = [];
 
   for (const method of methods) {
@@ -258,7 +272,7 @@ function evaluate(signals: FireSignal[]): ScoredMethod[] {
     let bestScore = 0;
     let bestEmotion: EmotionVector | undefined;
     for (const signal of signals) {
-      const s = scoreMethod(method, signal);
+      const s = scoreMethod(st, method, signal);
       if (s > bestScore) {
         bestScore = s;
         bestEmotion = signal.emotion;
@@ -266,7 +280,7 @@ function evaluate(signals: FireSignal[]): ScoredMethod[] {
     }
 
     if (bestScore >= FIRE_THRESHOLD) {
-      _evalEmotions.set(method.id, bestEmotion!);
+      st.evalEmotions.set(method.id, bestEmotion!);
       results.push({
         id: method.id,
         type: method.type,
@@ -295,20 +309,23 @@ export function onDispatch(listener: DispatchListener): void {
   _dispatchListeners.push(listener);
 }
 
-function dispatch(fired: ScoredMethod[]): void {
-  for (const l of _dispatchListeners) {
-    try { l(fired); } catch { /* observers must not break dispatch */ }
+function dispatch(st: PassiveState, fired: ScoredMethod[], present: boolean): void {
+  // Listeners sample what the agent is shown: a scope that presents nothing has none.
+  if (present) {
+    for (const l of _dispatchListeners) {
+      try { l(fired); } catch { /* observers must not break dispatch */ }
+    }
   }
   const now = Date.now();
 
   for (const method of fired) {
     // Look up method definition for frequency
     const methodDef = methods.find(m => m.id === method.id);
-    const signalEmotion = _evalEmotions.get(method.id);
+    const signalEmotion = st.evalEmotions.get(method.id);
 
     // Blend receptor state with incoming signal's emotion vector
     if (methodDef && signalEmotion) {
-      blendReceptor(method.id, signalEmotion, now, methodDef.trigger.frequency);
+      blendReceptor(st, method.id, signalEmotion, now, methodDef.trigger.frequency);
     }
 
     switch (method.mode) {
@@ -316,6 +333,8 @@ function dispatch(fired: ScoredMethod[]): void {
         _autoQueue.push(method);
         break;
       case "notify":
+        // A notify is only ever shown: a scope that presents nothing drops it.
+        if (!present) break;
         _pending.push(method);
         if (_pending.length > PENDING_MAX) _pending.shift();
         break;
@@ -330,16 +349,28 @@ function dispatch(fired: ScoredMethod[]): void {
 
 // ---- Signal listener (entry point) ----
 
+export interface FireOptions {
+  /** Refractory state of the scope the signals came from. */
+  state?: PassiveState;
+  /**
+   * Whether this scope may show anything to the agent. When false, notify
+   * methods and dispatch listeners are skipped; auto and background methods
+   * still queue, and their output router drops the presentation targets.
+   */
+  present?: boolean;
+}
+
 /**
- * Process incoming fire signals. Called by receptor index.ts via onSignal().
+ * Process incoming fire signals. Called by receptor index.ts.
  * This is the passive receptor's single entry point.
  */
-export function onFireSignals(signals: FireSignal[]): void {
+export function onFireSignals(signals: FireSignal[], opts: FireOptions = {}): void {
   if (signals.length === 0) return;
 
-  const fired = evaluate(signals);
+  const st = opts.state ?? _defaultState;
+  const fired = evaluate(st, signals);
   if (fired.length > 0) {
-    dispatch(fired);
+    dispatch(st, fired, opts.present ?? true);
   }
 }
 

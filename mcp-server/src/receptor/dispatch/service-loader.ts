@@ -82,6 +82,8 @@ export function loadExternalServices(): void {
                   agentState: context.agentState,
                   raw: result,
                   output: method.action.output as OutputConfig | undefined,
+                  projectId: context.projectId,
+                  present: context.present,
                 });
                 console.error(`[service-loader] ${toolName}: ok`);
               }

@@ -31,7 +31,17 @@ export interface OutputPayload {
   agentState: string;
   raw: string;
   output?: OutputConfig;
+  /** Project of the receptor scope that produced the result. Written into records. */
+  projectId?: string;
+  /** false: the scope presents nothing, so presentation targets are skipped. Default true. */
+  present?: boolean;
 }
+
+/**
+ * Targets the agent sees: hotmemo and subsystem both feed the subsystem FIFO
+ * that hotmemo shows. The others are records.
+ */
+const PRESENTATION_TARGETS: ReadonlySet<OutputTarget> = new Set(["hotmemo", "subsystem"]);
 
 // ---- Default config ----
 
@@ -88,6 +98,7 @@ registerSink("file", (payload, formatted) => {
       method: payload.methodId,
       tool: payload.toolName,
       state: payload.agentState,
+      projectId: payload.projectId ?? "unknown",
       result: formatted,
     });
     fs.appendFileSync(FILE_SINK_PATH, entry + "\n");
@@ -153,6 +164,7 @@ export function routeOutput(payload: OutputPayload): void {
   const formatted = formatResult(payload);
 
   for (const target of config.targets) {
+    if (payload.present === false && PRESENTATION_TARGETS.has(target)) continue;
     const sink = _sinks.get(target);
     if (!sink) {
       console.error(`[output-router] unknown target "${target}" for method ${payload.methodId}`);

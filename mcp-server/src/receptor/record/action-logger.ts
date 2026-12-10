@@ -27,8 +27,17 @@ const VECTOR_DIM = 384;
 
 // ---- State tracking (for keypoint detection) ----
 
-let _prevState: AgentState | null = null;
-let _prevEntropy = 0;
+/** Previous keypoint state of one receptor scope: transitions are per project. */
+export interface KeypointTrack {
+  prevState: AgentState | null;
+  prevEntropy: number;
+}
+
+export function createKeypointTrack(): KeypointTrack {
+  return { prevState: null, prevEntropy: 0 };
+}
+
+const _defaultTrack: KeypointTrack = createKeypointTrack();
 let _initialized = false;
 
 // ---- Label maps (AgentState/PatternKind → natural language for MiniLM) ----
@@ -135,17 +144,17 @@ export interface ActionSnapshot {
  * Determine if current state is a keypoint worth recording.
  * Keypoints: state transitions, entropy spikes (>0.2 delta).
  */
-export function isKeypoint(snap: ActionSnapshot): boolean {
+export function isKeypoint(snap: ActionSnapshot, track: KeypointTrack = _defaultTrack): boolean {
   // State transition
-  if (_prevState !== null && snap.agentState !== _prevState) {
+  if (track.prevState !== null && snap.agentState !== track.prevState) {
     return true;
   }
   // Entropy spike (absolute delta > 0.2)
-  if (Math.abs(snap.entropy - _prevEntropy) > 0.2) {
+  if (Math.abs(snap.entropy - track.prevEntropy) > 0.2) {
     return true;
   }
   // First event
-  if (_prevState === null) {
+  if (track.prevState === null) {
     return true;
   }
   return false;
@@ -160,12 +169,12 @@ export function isKeypoint(snap: ActionSnapshot): boolean {
  *   "[techStack] [workType], [transition], [entropyLabel]"
  * Payload (record): full detail for post-filtering.
  */
-export async function recordAction(snap: ActionSnapshot): Promise<void> {
+export async function recordAction(snap: ActionSnapshot, track: KeypointTrack = _defaultTrack): Promise<void> {
   // Update tracking state (before early return)
-  const prev = _prevState;
-  const wasKeypoint = isKeypoint(snap);
-  _prevState = snap.agentState;
-  _prevEntropy = snap.entropy;
+  const prev = track.prevState;
+  const wasKeypoint = isKeypoint(snap, track);
+  track.prevState = snap.agentState;
+  track.prevEntropy = snap.entropy;
 
   if (!wasKeypoint) return;
 
@@ -233,7 +242,7 @@ export async function recordAction(snap: ActionSnapshot): Promise<void> {
 
 /** Reset state (for testing). */
 export function clearActionLogger(): void {
-  _prevState = null;
-  _prevEntropy = 0;
+  _defaultTrack.prevState = null;
+  _defaultTrack.prevEntropy = 0;
   _initialized = false;
 }

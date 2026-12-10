@@ -32,13 +32,32 @@ import type { NodeSeed } from "./types.js";
 import {
   checkHealth, recallNodes, recallById, ingest, getStatus, getRecallLog, getDedupLog, getDigestLog, scan, feedback, activateProject, deactivateProject,
 } from "./gateway-client.js";
-import { memoAdd, memoFormat, memoRecordRecall } from "./hot-memo.js";
+import { memoAdd, memoFormat, memoRecordRecall, type ToolContext, type DcpRow } from "./hot-memo.js";
 import { formatRecallDcp, formatScanDcp } from "./dcp-format.js";
-import { setWatch, formatState, registerExecutor, loadExternalServices, routeOutput, registerSink, setLastPushNodeId, recordEngramWeights } from "./receptor/index.js";
-import { startReceptorHttp, isReceptorPrimary, stopReceptorHttp } from "./receptor/ingest/http.js";
+import { setWatch, registerExecutor, loadExternalServices, routeOutput, registerSink, setLastPushNodeId, recordEngramWeights, setPriorityProject, drainPresentation, runWatchCommand, type WatchCommand } from "./receptor/index.js";
+import { startReceptorHttp, isReceptorPrimary, stopReceptorHttp, fetchPresentation, forwardWatch } from "./receptor/ingest/http.js";
 import { closeAllMcpClients } from "./receptor/dispatch/mcp-executor.js";
 
 const ctx = loadContext();
+
+/**
+ * The hot memo for a tool response, with what the receptor shows this
+ * instance: drained locally on the primary, asked of the primary on a
+ * secondary. Either way only an instance of the priority project gets any.
+ * engram_status is the one carrier that is not a memory_read/write event.
+ */
+async function memo(context: ToolContext): Promise<string> {
+  const carrier = context !== "status";
+  let rows: DcpRow[] = [];
+  try {
+    rows = isReceptorPrimary()
+      ? drainPresentation(ctx.defaultProjectId, carrier)
+      : await fetchPresentation(ctx.defaultProjectId, carrier);
+  } catch (err) {
+    console.error("[engram] receptor presentation error:", err);
+  }
+  return memoFormat(context, rows);
+}
 
 const server = new McpServer({
   name: "engram",
@@ -92,7 +111,7 @@ server.tool(
           `    tags: ${r.tags.join(", ") || "(none)"}`,
           `    id: ${r.id}`,
         ].filter(Boolean).join("\n");
-        return { content: [{ type: "text", text: detail + memoFormat("pull") }] };
+        return { content: [{ type: "text", text: detail + (await memo("pull")) }] };
       }
 
       // ---- search mode ----
@@ -126,7 +145,7 @@ server.tool(
           "- Browse tags with engram_ls",
         ].filter(Boolean).join("\n");
         return {
-          content: [{ type: "text", text: hints + memoFormat("pull") }],
+          content: [{ type: "text", text: hints + (await memo("pull")) }],
         };
       }
 
@@ -136,7 +155,7 @@ server.tool(
       // DCP compact output for agent consumers
       if (queryType === "agent") {
         return {
-          content: [{ type: "text", text: formatRecallDcp(response.results) + memoFormat("pull") }],
+          content: [{ type: "text", text: formatRecallDcp(response.results) + (await memo("pull")) }],
         };
       }
 
@@ -158,7 +177,7 @@ server.tool(
       const header = `Found ${response.results.length} results for "${query}"${scope}:\n`;
 
       return {
-        content: [{ type: "text", text: header + formatted.join("\n\n") + memoFormat("pull") }],
+        content: [{ type: "text", text: header + formatted.join("\n\n") + (await memo("pull")) }],
       };
     } catch (err) {
       return {
@@ -245,7 +264,7 @@ server.tool(
       }
 
       return {
-        content: [{ type: "text", text: line + memoFormat("push") }],
+        content: [{ type: "text", text: line + (await memo("push")) }],
       };
     } catch (err) {
       return {
@@ -379,7 +398,7 @@ server.tool(
       }
 
       return {
-        content: [{ type: "text", text: lines.join("\n") + memoFormat("status") }],
+        content: [{ type: "text", text: lines.join("\n") + (await memo("status")) }],
       };
     } catch (err) {
       return {
@@ -431,7 +450,7 @@ server.tool(
       return {
         content: [{
           type: "text",
-          text: `Feedback applied:${summaryInfo} ${entryId} signal=${signal} newWeight=${result.newWeight}` + memoFormat("flag"),
+          text: `Feedback applied:${summaryInfo} ${entryId} signal=${signal} newWeight=${result.newWeight}` + (await memo("flag")),
         }],
       };
     } catch (err) {
@@ -488,7 +507,7 @@ server.tool(
       // DCP compact output
       if (format === "dcp") {
         return {
-          content: [{ type: "text", text: formatScanDcp(result.entries) + memoFormat("ls") }],
+          content: [{ type: "text", text: formatScanDcp(result.entries) + (await memo("ls")) }],
         };
       }
 
@@ -501,7 +520,7 @@ server.tool(
       const header = `project:${resolvedProjectId}${filters ? ` (${filters})` : ""} — ${result.entries.length}/${result.total} entries:\n`;
 
       return {
-        content: [{ type: "text", text: header + lines.join("\n\n") + memoFormat("ls") }],
+        content: [{ type: "text", text: header + lines.join("\n\n") + (await memo("ls")) }],
       };
     } catch (err) {
       return {
@@ -518,7 +537,7 @@ server.tool(
 
 server.tool(
   "engram_watch",
-  "Start, stop or inspect the receptor, which reads this session's Claude Code hook events (tool calls, failures, turns) and turns them into behavior signals that appear in later engram tool responses. start begins monitoring (learn, persona and priorBlock apply only to start); stop ends it and returns a session summary; status, or no action, shows the current state. Only one engram instance owns the receptor; on any other instance this tool reports that it is unavailable.",
+  "Start, stop or inspect the receptor, which reads the Claude Code hook events (tool calls, failures, turns) of every session on this machine, keeps them apart by project, and turns the priority project's events into behavior signals that appear in later engram tool responses of that project's sessions. start begins monitoring (learn, persona and priorBlock apply only to start); stop ends it and returns a session summary; status, or no action, shows the current state. priority chooses which project's signals are shown. One engram instance owns the receptor; on the others this tool is forwarded to it.",
   {
     action: z.enum(["start", "stop", "status"]).optional()
       .describe("start=begin monitoring, stop=end+summary, omit or status=show current state"),
@@ -528,35 +547,33 @@ server.tool(
       .describe("Enable persona loading — apply prior session's Persona (body calibration) on start, export on stop. Only applies on start."),
     priorBlock: z.boolean().optional()
       .describe("Enable Prior Block — inject prior session's experience arc into start response, include in Experience Package on stop. Only applies on start."),
+    priority: z.string().optional()
+      .describe("Make this project the one whose signals are shown: a projectId, or \"here\" for this session's project. Applies with any action."),
   },
-  async ({ action, learn, persona, priorBlock }) => {
-    // Secondary instance: receptor is managed by the primary instance
-    if (!isReceptorPrimary()) {
+  async ({ action, learn, persona, priorBlock, priority }) => {
+    // "here" is this instance's project, resolved before any forwarding
+    const resolved = priority?.trim().toLowerCase() === "here" ? ctx.defaultProjectId : priority?.trim() || undefined;
+    if (priority && !resolved) {
+      return { content: [{ type: "text", text: "priority=here: this session has no project (set ENGRAM_PROJECT_ID)." }] };
+    }
+    const cmd: WatchCommand = { action, learn, persona, priorBlock, priority: resolved };
+
+    if (isReceptorPrimary()) {
+      return { content: [{ type: "text", text: runWatchCommand(cmd) }] };
+    }
+
+    // Secondary: the primary owns the receptor — forward to it
+    const text = await forwardWatch(cmd);
+    if (text === null) {
       return {
         content: [{
           type: "text",
-          text: "Receptor unavailable: this is a secondary engram instance.\n" +
-            "Another instance already owns the receptor (port " +
-            (process.env.RECEPTOR_PORT ?? "3101") + ").\n\n" +
-            "Functional: engram_pull, engram_push, engram_flag, engram_ls, engram_status\n" +
-            "Disabled:   engram_watch (receptor, session points, weight snapshots, persona)",
+          text: "Receptor unreachable: this is a secondary engram instance and the primary " +
+            "(port " + (process.env.RECEPTOR_PORT ?? "3101") + ") did not answer.",
         }],
       };
     }
-
-    // Start/stop
-    if (action === "start" || action === "stop") {
-      const isStart = action === "start";
-      const result = setWatch(isStart, isStart ? { learn, persona, priorBlock } : undefined);
-      return {
-        content: [{ type: "text", text: result.message }],
-      };
-    }
-
-    // Status (default)
-    return {
-      content: [{ type: "text", text: formatState() }],
-    };
+    return { content: [{ type: "text", text: `(via the primary engram instance)\n${text}` }] };
   },
 );
 
@@ -624,6 +641,9 @@ async function main() {
   await server.connect(transport);
   console.error(`[engram] MCP v2 running (user=${ctx.userId}, gateway=${ctx.gatewayUrl}, project=${ctx.defaultProjectId ?? "(auto-detect)"})`);
 
+  // The receptor presents only this instance's own project (stage a)
+  setPriorityProject(ctx.defaultProjectId);
+
   // Start receptor HTTP listener (receives PostToolUse hook events)
   // If port is already taken, another instance owns the receptor — this one becomes secondary.
   const { primary } = await startReceptorHttp();
@@ -631,8 +651,8 @@ async function main() {
   if (!primary) {
     console.error(
       `[engram] Secondary instance: MCP tools (pull/push/flag/ls/status) are fully functional. ` +
-      `Receptor watch, session points, weight snapshots, and persona loading are DISABLED ` +
-      `(managed by the primary instance on port ${process.env.RECEPTOR_PORT ?? "3101"}).`
+      `The receptor runs in the primary instance on port ${process.env.RECEPTOR_PORT ?? "3101"}: ` +
+      `engram_watch is forwarded there, and its signals for this project are fetched from there.`
     );
   }
 
@@ -647,12 +667,13 @@ async function main() {
       const query = pathSegments.join(" ");
       if (!query) return;
 
-      const projectId = ctx.defaultProjectId;
-      const response = await recallNodes(ctx, query, projectId, 3);
+      // The project of the scope that fired, not this instance's own
+      const response = await recallNodes(ctx, query, context.projectId, 3);
 
       if (response.results.length > 0) {
         // Record weights from auto pull for persona loading weight snapshot
-        recordEngramWeights(response.results, "auto_pull");
+        // (experience layer: the presenting scope only)
+        if (context.present) recordEngramWeights(response.results, "auto_pull");
 
         const lines = response.results.map((r, i) =>
           `  ${i + 1}. ${r.summary} (w=${r.weight}, hits=${r.hitCount})`
@@ -663,6 +684,8 @@ async function main() {
           agentState: context.agentState,
           raw: `query: "${query}"\n${lines.join("\n")}`,
           output: method.action.output as import("./receptor/dispatch/output-router.js").OutputConfig | undefined,
+          projectId: context.projectId,
+          present: context.present,
         });
         console.error(`[receptor] auto engram_pull: ${response.results.length} results for "${query}"`);
       }
@@ -691,6 +714,8 @@ async function main() {
         agentState: context.agentState,
         raw,
         output: method.action.output as import("./receptor/dispatch/output-router.js").OutputConfig | undefined,
+        projectId: context.projectId,
+        present: context.present,
       });
       console.error(`[receptor] engram_context_push: ${summary}`);
     },

@@ -149,23 +149,30 @@ export function computeImpulse(
 
 // ---- Hold state (verification-based hold/release) ----
 
-interface HoldEntry {
+export interface HoldEntry {
   active: boolean;
   subThresholdCount: number;
 }
 
-const _holdState: Record<string, HoldEntry> = {};
+/** Hold state per axis. One per receptor scope; the default serves callers that pass none. */
+export type HoldState = Record<string, HoldEntry>;
 
-function getHold(key: string): HoldEntry {
-  if (!_holdState[key]) {
-    _holdState[key] = { active: false, subThresholdCount: 0 };
-  }
-  return _holdState[key];
+export function createHoldState(): HoldState {
+  return {};
 }
 
-export function resetHoldState(): void {
-  for (const key of Object.keys(_holdState)) {
-    delete _holdState[key];
+const _holdState: HoldState = createHoldState();
+
+function getHold(hold: HoldState, key: string): HoldEntry {
+  if (!hold[key]) {
+    hold[key] = { active: false, subThresholdCount: 0 };
+  }
+  return hold[key];
+}
+
+export function resetHoldState(hold: HoldState = _holdState): void {
+  for (const key of Object.keys(hold)) {
+    delete hold[key];
   }
 }
 
@@ -180,6 +187,7 @@ export function generateSignals(
   emotion: EmotionVector,
   ambient?: AmbientEstimator,
   ctx?: SignalContext,
+  holdState: HoldState = _holdState,
 ): FireSignal[] {
   const signals: FireSignal[] = [];
   const ts = Date.now();
@@ -202,7 +210,7 @@ export function generateSignals(
 
   function shouldFire(axis: EmotionAxis): boolean {
     const threshold = thr(axis);
-    const hold = getHold(axis);
+    const hold = getHold(holdState, axis);
     const value = magnitude(axis);
 
     if (value >= threshold) {
@@ -285,9 +293,9 @@ export function formatSignals(signals: FireSignal[]): string {
   return signals.map((s) => `${s.kind} [${s.intensity.toFixed(2)}]`).join(", ");
 }
 
-export function getHoldSummary(): Record<string, { active: boolean; pending: number }> {
+export function getHoldSummary(hold: HoldState = _holdState): Record<string, { active: boolean; pending: number }> {
   const result: Record<string, { active: boolean; pending: number }> = {};
-  for (const [key, entry] of Object.entries(_holdState)) {
+  for (const [key, entry] of Object.entries(hold)) {
     if (entry.active) {
       result[key] = { active: true, pending: entry.subThresholdCount };
     }

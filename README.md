@@ -112,7 +112,9 @@ cp hooks/engram-git-commit.sh hooks/engram-session-recall.sh ~/.claude/hooks/
 }
 ```
 
-Each MCP server instance writes a discovery file (`~/.engram/receptor.<pid>.port`). Hook scripts fan out to all active instances in parallel. A hook deletes a discovery file only when the connection is refused (nothing listens on that port any more); a timeout leaves it in place. The primary instance checks its own file every 5 seconds and rewrites it if it is missing.
+The first MCP server instance to bind the receptor port (3101) is the primary; it alone runs the receptor and writes a discovery file (`~/.engram/receptor.<pid>.port`). Hook scripts fan out to every discovery file in parallel. A hook deletes a discovery file only when the connection is refused (nothing listens on that port any more); a timeout leaves it in place. The primary instance checks its own file every 5 seconds and rewrites it if it is missing.
+
+Every session's hook events reach the primary. It names each event's project from the hook's `cwd` (the same rule as `projectId`: the git remote's repository name, else the folder name) and keeps a separate receptor state per project, so one project's work never moves another's signals. Only the **priority project** — by default the primary instance's own — shows signals, in the tool responses of that project's engram instances; a secondary instance fetches them from the primary, and the first instance to make an engram call takes them. Records (action log, file sink) are kept for every project under its own `projectId`.
 
 ### 4. Add CLAUDE.md instructions
 
@@ -150,6 +152,8 @@ The receptor watch starts by default when the MCP server launches, in plain mode
 | `persona` | Load prior session's Persona for cold-start calibration; export on stop |
 | `priorBlock` | Inject prior session's experience arc into start response |
 | `learn` | Auto-calibrate receptor sensitivity from session fire patterns |
+
+`engram_watch` with `priority: "<projectId>"` (or `"here"` for the calling session's project) switches which project's signals are shown. On a secondary instance `engram_watch` is forwarded to the primary, so it works from any session. `status` lists the per-project scopes, marks the priority with `*`, and counts the events received per project.
 
 ## Data Cost Protocol (DCP)
 
@@ -317,7 +321,7 @@ cd mcp-server && npm install && npm run build
 
 ## Known Constraints
 
-**Multi-instance receptor**: Each MCP server instance spawns its own receptor on a separate port. Hook scripts use discovery files for fan-out, but there is no centralized event bus. A mapper/relay layer is a known future improvement — not yet implemented because the optimal placement (gateway, MCP server, or standalone) is unresolved. Current workaround: parallel fan-out in hook scripts + stale file cleanup.
+**One receptor per machine**: Only the primary MCP server instance runs the receptor, and which session's instance becomes primary depends on start order. Its signals follow the priority project (its own by default; switch with `engram_watch priority`), not the primary itself. If the primary exits, running secondaries do not take over; the next MCP server instance to start binds the port and begins with empty receptor state.
 
 **Gateway in Docker, receptor on host**: Gateway runs in Docker (embedding model isolation), but receptor must be on the host (stdio MCP constraint). Cross-boundary event routing (e.g., sink notifications → receptor hot-memo) requires HTTP through Docker's host network. This split is intentional but adds deployment complexity.
 

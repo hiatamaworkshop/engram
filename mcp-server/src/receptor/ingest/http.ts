@@ -10,11 +10,12 @@
 import { createServer, request as httpRequest, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { writeFileSync, unlinkSync, mkdirSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { ingestEvent, recordTurn, getState, getDebugSnapshot, flushWeightSnapshot, getPriorResult } from "../index.js";
+import { ingestEvent, recordTurn, getState, getDebugSnapshot, flushWeightSnapshot, getPriorResult, drainPresentation, runWatchCommand, type WatchCommand } from "../index.js";
 import { getSnapshots as personaGetSnapshots } from "../experience/persona-snapshot.js";
 import { buildPriorBlock, formatPriorBlock, loadWeightSnapshot } from "../experience/persona-prior.js";
 import type { SessionPointWithGap } from "../experience/persona-prior.js";
 import { parseHookPayload } from "./hook-payload.js";
+import { countEvent } from "./project-tally.js";
 
 const PREFERRED_PORT = parseInt(process.env.RECEPTOR_PORT ?? "3101", 10);
 const DISCOVERY_DIR = join(process.env.HOME ?? process.env.USERPROFILE ?? ".", ".engram");
@@ -145,6 +146,16 @@ function requestHandler(req: IncomingMessage, res: ServerResponse): void {
   if (req.method === "GET") {
     res.setHeader("Content-Type", "application/json");
 
+    // GET /presentation?projectId=..&carrier=0|1 — a secondary of the priority
+    // project takes what the receptor shows (C3). The first caller consumes it.
+    if (req.url?.startsWith("/presentation")) {
+      const q = new URL(req.url, "http://127.0.0.1").searchParams;
+      const rows = drainPresentation(q.get("projectId") ?? undefined, q.get("carrier") !== "0");
+      res.writeHead(200);
+      res.end(JSON.stringify({ rows }));
+      return;
+    }
+
     // GET /debug — full debug snapshot (session points, weights, persona snapshots, emotion)
     if (req.url === "/debug") {
       const sp = getDebugSnapshot();
@@ -217,6 +228,24 @@ function requestHandler(req: IncomingMessage, res: ServerResponse): void {
     return;
   }
 
+  // /watch — engram_watch forwarded from a secondary instance (C3)
+  if (req.url === "/watch") {
+    let body = "";
+    req.on("data", (chunk: Buffer) => { body += chunk; });
+    req.on("end", () => {
+      try {
+        const cmd = JSON.parse(body) as WatchCommand;
+        const text = runWatchCommand(cmd);
+        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end(text);
+      } catch {
+        res.writeHead(400);
+        res.end("bad request");
+      }
+    });
+    return;
+  }
+
   // /turn — turn boundary marker + optional dialogue ingestion
   if (req.url === "/turn") {
     let body = "";
@@ -225,7 +254,9 @@ function requestHandler(req: IncomingMessage, res: ServerResponse): void {
       try {
         const json = JSON.parse(body);
         const type = json.type as string; // "user" or "agent"
-        recordTurn(type === "user" ? "user" : "agent");
+        // Both turn hooks forward their stdin as `hook`, which carries cwd.
+        const projectId = countEvent(json.hook?.cwd);
+        recordTurn(type === "user" ? "user" : "agent", projectId);
 
         // Dialogue ingestion: engram-turn-hook.sh forwards the UserPromptSubmit
         // stdin as `hook` ({ prompt }); `content` is the older direct form.
@@ -236,7 +267,7 @@ function requestHandler(req: IncomingMessage, res: ServerResponse): void {
           ingestEvent({
             tool_name: "UserPromptSubmit",
             prompt_content: content,
-          });
+          }, projectId);
         }
 
         res.writeHead(200);
@@ -260,9 +291,10 @@ function requestHandler(req: IncomingMessage, res: ServerResponse): void {
   req.on("end", () => {
     try {
       const json = JSON.parse(body);
+      const projectId = countEvent(json.cwd);
       const event = parseHookPayload(json);
       if (event) {
-        ingestEvent(event);
+        ingestEvent(event, projectId);
       }
       res.writeHead(200);
       res.end("ok");
@@ -271,6 +303,48 @@ function requestHandler(req: IncomingMessage, res: ServerResponse): void {
       res.end("bad request");
     }
   });
+}
+
+// ---- Secondary → primary (C3) ----
+// A secondary owns no receptor. It asks the primary on PREFERRED_PORT for its
+// project's presentation and forwards engram_watch. Failures read as "nothing".
+
+function callPrimary(method: "GET" | "POST", path: string, body: string | undefined, timeoutMs: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    const req = httpRequest({
+      host: "127.0.0.1", port: PREFERRED_PORT, path, method, timeout: timeoutMs,
+      headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    }, (res) => {
+      let data = "";
+      res.setEncoding("utf-8");
+      res.on("data", (chunk: string) => { data += chunk; });
+      res.on("end", () => resolve(res.statusCode === 200 ? data : null));
+    });
+    req.on("error", () => resolve(null));
+    req.on("timeout", () => { req.destroy(); resolve(null); });
+    req.end(body);
+  });
+}
+
+type PresentationRow = [string, string, string, string];
+
+/** Presentation rows for this secondary's project, or [] when there is none or no primary. */
+export async function fetchPresentation(projectId: string | undefined, carrierObserved: boolean): Promise<PresentationRow[]> {
+  if (!projectId || _isPrimary) return [];
+  const qs = `projectId=${encodeURIComponent(projectId)}&carrier=${carrierObserved ? 1 : 0}`;
+  const text = await callPrimary("GET", `/presentation?${qs}`, undefined, 500);
+  if (!text) return [];
+  try {
+    const rows = (JSON.parse(text) as { rows?: unknown }).rows;
+    return Array.isArray(rows) ? rows as PresentationRow[] : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Run engram_watch on the primary. null when no primary answers. */
+export function forwardWatch(cmd: WatchCommand): Promise<string | null> {
+  return callPrimary("POST", "/watch", JSON.stringify(cmd), 5000);
 }
 
 // ---- Bind helpers ----

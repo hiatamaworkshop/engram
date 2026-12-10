@@ -74,6 +74,11 @@ export function formatPreNeuronDcp(limit = 3): DcpRow[] {
   });
 }
 
+/** Mark every alert seen without showing it (the project they were about stopped presenting). */
+export function skipPreNeuronAlerts(): void {
+  shownUpTo = alerts.length;
+}
+
 /** Full snapshot for status display (does NOT consume alerts). */
 export function formatPreNeuronStatus(): string {
   if (alerts.length === 0) return "";

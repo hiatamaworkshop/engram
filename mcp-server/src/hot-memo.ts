@@ -11,15 +11,12 @@
 //   ["subsystem","action_logger","fire_signal","frustration_spike(0.8)"]
 //   ["pre-neuron","staleness-detector","stale","path"]
 
-import { drainRecommendationsDcp, formatSubsystemDcp } from "./receptor/index.js";
-import { formatPreNeuronDcp } from "./pre-neuron/index.js";
-import { setDeliveryCarrier } from "./receptor/record/adoption.js";
 
 const LAYER1_TAGS = new Set(["howto", "where", "why", "gotcha"]);
 const MAX_HISTORY = 10;
 
-type ToolContext = "push" | "pull" | "status" | "ls" | "flag";
-type DcpRow = [string, string, string, string];
+export type ToolContext = "push" | "pull" | "status" | "ls" | "flag";
+export type DcpRow = [string, string, string, string];
 
 interface PushRecord {
   summary: string;
@@ -108,8 +105,13 @@ export function memoRecordRecall(query: string, topRelevance: number): void {
   if (recallHistory.length > MAX_HISTORY) recallHistory.shift();
 }
 
-/** Build DCP-native contextual memo. Returns empty string if nothing to say. */
-export function memoFormat(context: ToolContext): string {
+/**
+ * Build DCP-native contextual memo. Returns empty string if nothing to say.
+ * receptorRows: what the receptor shows this instance (layers 5–7: passive
+ * recommendations, executor results, pre-neuron alerts). The caller drains
+ * them locally on the primary, or from the primary over HTTP (C3).
+ */
+export function memoFormat(context: ToolContext, receptorRows: DcpRow[] = []): string {
   toolCallsSinceLastPush++;
 
   const rows: DcpRow[] = [];
@@ -179,19 +181,8 @@ export function memoFormat(context: ToolContext): string {
     rows.push(["meta", "push-freq", String(toolCallsSinceLastPush), "no-push"]);
   }
 
-  // Layer 5: Receptor — passive receptor recommendations (DCP rows)
-  // engram_status is the one carrier that is not a memory_read/write event
-  setDeliveryCarrier(context !== "status");
-  const receptorRows = drainRecommendationsDcp();
+  // Layers 5–7: Receptor — recommendations, executor results, pre-neuron alerts
   rows.push(...receptorRows);
-
-  // Layer 6: Executor results — unified ring buffer (DCP rows)
-  const subsystemRows = formatSubsystemDcp();
-  rows.push(...subsystemRows);
-
-  // Layer 7: Pre-neuron monitors — immune system alerts (DCP rows)
-  const preNeuronRows = formatPreNeuronDcp();
-  rows.push(...preNeuronRows);
 
   if (rows.length === 0) return "";
 

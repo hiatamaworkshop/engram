@@ -50,11 +50,21 @@ let _nextEventId = 1;
 // ---- Dialogue tracking state ----
 
 const PROMPT_MIN_LENGTH = 40; // cutoff: ignore short directives and acknowledgments
-let _lastPromptTs = 0;
+
+/** Turn state of one receptor scope: prompt intervals are measured within a project. */
+export interface NormalizerState {
+  lastPromptTs: number;
+}
+
+export function createNormalizerState(): NormalizerState {
+  return { lastPromptTs: 0 };
+}
+
+const _defaultState: NormalizerState = createNormalizerState();
 
 // ---- Normalize ----
 
-export function normalize(raw: RawHookEvent): NormalizedEvent | null {
+export function normalize(raw: RawHookEvent, state: NormalizerState = _defaultState): NormalizedEvent | null {
   const { tool_name, tool_input, exit_code, interrupted, empty, failed } = raw;
   const eventId = _nextEventId++;
 
@@ -65,8 +75,8 @@ export function normalize(raw: RawHookEvent): NormalizedEvent | null {
     if (length < PROMPT_MIN_LENGTH) return null; // cutoff
 
     const now = Date.now();
-    const interval = _lastPromptTs > 0 ? now - _lastPromptTs : 0;
-    _lastPromptTs = now;
+    const interval = state.lastPromptTs > 0 ? now - state.lastPromptTs : 0;
+    state.lastPromptTs = now;
 
     return {
       eventId,

@@ -26,6 +26,7 @@ const hooksDir = resolve(import.meta.dirname, "..", "..", "..", "..", "hooks");
 
 const http = await import("./http.js");
 const receptor = await import("../index.js");
+const tally = await import("./project-tally.js");
 
 const bashOk = spawnSync("bash", ["-c", "command -v curl"], { encoding: "utf-8" }).status === 0;
 
@@ -100,6 +101,33 @@ describe("primary rewrites its own portfile", () => {
     await runHook("engram-receptor-hook.sh", readPayload);
     assert.equal(await waitFor(() => receptor.getState().eventCount > before, 2000), true);
     assert.equal(existsSync(portfile), true);
+  });
+});
+
+describe("hooks carry cwd to the per-project count (C1)", { skip: !bashOk && "bash/curl not available" }, () => {
+  before(async () => {
+    const { primary } = await http.startReceptorHttp();
+    assert.equal(primary, true);
+    // No git here: name a project by the last path segment.
+    tally._resetProjectTally((cwd) => cwd.split(/[\\/]/).pop() ?? "");
+  });
+
+  const total = () => tally.projectTally().reduce((n, r) => n + r.events, 0);
+  const eventsOf = (id: string) => tally.projectTally().find((r) => r.projectId === id)?.events ?? 0;
+
+  it("counts tool events, user turns and agent turns under the cwd's project", async () => {
+    const withCwd = (cwd: string, extra: object) => JSON.stringify({ ...JSON.parse(readPayload), cwd, ...extra });
+    await runHook("engram-receptor-hook.sh", withCwd("/work/alpha", {}));
+    await runHook("engram-turn-hook.sh", JSON.stringify({ hook_event_name: "UserPromptSubmit", prompt: "go", cwd: "/work/alpha" }), { ENGRAM_TURN_TYPE: "user" });
+    await runHook("engram-turn-hook.sh", JSON.stringify({ hook_event_name: "Stop", cwd: "/work/beta" }), { ENGRAM_TURN_TYPE: "agent" });
+    assert.equal(await waitFor(() => total() >= 3, 2000), true);
+    assert.equal(eventsOf("alpha"), 2);
+    assert.equal(eventsOf("beta"), 1);
+  });
+
+  it("counts an event without cwd as unknown", async () => {
+    await runHook("engram-turn-hook.sh", "", { ENGRAM_TURN_TYPE: "agent" });
+    assert.equal(await waitFor(() => eventsOf(tally.UNKNOWN_PROJECT) === 1, 2000), true);
   });
 });
 

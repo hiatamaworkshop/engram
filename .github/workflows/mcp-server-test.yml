@@ -1,15 +1,21 @@
 name: mcp-server-test
 
 # Typecheck and unit tests for the MCP server. The tests need no Qdrant or gateway.
+# They also run the hook scripts and compare projectId normalization with the
+# gateway's source, so changes there trigger this workflow too.
 on:
   push:
     branches: [main]
     paths:
       - 'mcp-server/**'
+      - 'hooks/**'
+      - 'gateway/src/project-id.ts'
       - '.github/workflows/mcp-server-test.yml'
   pull_request:
     paths:
       - 'mcp-server/**'
+      - 'hooks/**'
+      - 'gateway/src/project-id.ts'
       - '.github/workflows/mcp-server-test.yml'
   workflow_dispatch:
 

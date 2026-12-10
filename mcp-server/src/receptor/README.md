@@ -23,7 +23,8 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 ### 状態と中継（直下）
 | ファイル | 役割 |
 |---|---|
-| `index.ts` | 入口。watch の状態とモジュール大域の状態をすべて持ち、イベントを各層へ中継する。外から使う API のほとんどはここから出る（857 行） |
+| `index.ts` | 入口。watch の状態と優先プロジェクトを持ち、イベントをそのプロジェクトのスコープへ渡して各層へ中継する。提示（hotmemo・notify）と体験の層（session point・persona・adoption・labels・pre-neuron）は優先スコープからだけ入れる。外から使う API のほとんどはここから出る（978 行） |
+| `scope.ts` | プロジェクトごとのスコープ（C2）。heatmap・commander・ambient・meta・accumulator・hold・passive の不応期・normalizer と action-logger の直前状態を 1 つずつ持つ。`ScopeTable` が作成・30 分の無通信での破棄・上限 8 の LRU を受け持ち、優先スコープは捨てない |
 | `types.ts` | receptor の共有型。engram 本体（`../types.ts`）はここを import しない |
 | `data-dir.ts` | 実行時の出力先 `receptor-output/` を決める唯一の場所。`ENGRAM_DATA_DIR` で上書きできる |
 
@@ -32,6 +33,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 |---|---|
 | `http.ts` | localhost の HTTP 受け口（`/receptor`・`/turn`・`/debug`）。ポートを取れた主インスタンスだけが portfile を書き、消えたら書き直す |
 | `hook-payload.ts` | hook の stdin JSON を `RawHookEvent` にする。エンジンを起こさずにテストできるよう `http.ts` から分けてある |
+| `project-tally.ts` | 届いたイベントを、hook の `cwd` から決めたプロジェクトごとに数える（C1）。`engram_watch status` に出すだけで、感情・発火・記録には使わない |
 | `normalizer.ts` | ツール名を、フレームワークに依らない `NormalizedEvent` に写す。他のモジュールは生のツール名を見ない |
 | `intent.ts` | 利用者の発話から指示の語（stop・continue など）を規則で拾う。埋め込みは使わない |
 | `intent-lexicon.json` | `intent.ts` の語彙。英語の正規の語と、他の言語の訳 |
@@ -108,7 +110,8 @@ receptor の外から import しているのは次の 3 ファイルだけ。
 
 ## 依存の向き
 
-- receptor から外へは、`index.ts` が pre-neuron を 2 つ import するだけ（`detectStaleness`・`formatPreNeuronStatus`）。
+- receptor から外へは、`index.ts` が pre-neuron を 2 つ import するのと（`detectStaleness`・`formatPreNeuronStatus`）、`index.ts` と `ingest/project-tally.ts` が engram 本体の `../project-id.ts`（projectId の決め方。依存の無い葉）を import するだけ。
+- 状態を持つ関数のモジュール（`emotion.ts` の hold、`passive.ts` の不応期、`normalizer.ts`、`action-logger.ts`）は、状態を引数で受け取る。省くと各モジュールの既定の状態を使う（テストと開発用の道具のため）。
 - pre-neuron は receptor を import し返す（上の表）。receptor と pre-neuron は互いに依存している。
 - receptor の中の循環：`index.ts` ⇄ `ingest/http.ts`（`index.ts` は `stopReceptorHttp` を、`http.ts` は `ingestEvent` などを使う）。`dispatch/registry.ts` → `index.ts` は型だけ。
 - `index.ts` は 20 を超えるファイルを直接 import する。残りの多くは、`http.ts`・`service-loader.ts`・`emotion.ts` などを通して間接に届く。葉の側にあるのは `types.ts`・`data-dir.ts`・`profile.ts`。

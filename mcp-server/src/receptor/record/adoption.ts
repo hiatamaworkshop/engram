@@ -167,10 +167,10 @@ function closeAtWindowEnd(o: Open): void {
 }
 
 /** Watch stopped: close every open window. */
-export function closeAdoption(): void {
+export function closeAdoption(why = "session ended"): void {
   for (const o of _open) {
-    if (o.rule === "push_or_stop") emit(o, "adopted", "session ended", o.seen);
-    else emit(o, "undecidable", `session ended after ${o.seen} events`);
+    if (o.rule === "push_or_stop") emit(o, "adopted", why, o.seen);
+    else emit(o, "undecidable", `${why} after ${o.seen} events`);
   }
   _open = [];
 }
