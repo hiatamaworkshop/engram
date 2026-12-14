@@ -646,13 +646,21 @@ async function main() {
 
   // Start receptor HTTP listener (receives PostToolUse hook events)
   // If port is already taken, another instance owns the receptor — this one becomes secondary.
-  const { primary } = await startReceptorHttp();
+  // Watch starts by default on the primary instance, in plain mode: learn, persona and
+  // priorBlock stay opt-in through engram_watch start. ENGRAM_WATCH=off keeps it stopped.
+  const startDefaultWatch = () => {
+    if (isWatchDisabled(process.env.ENGRAM_WATCH)) return;
+    setWatch(true);
+    console.error("[engram] Receptor watch started (default; set ENGRAM_WATCH=off to disable)");
+  };
+  const { primary } = await startReceptorHttp(startDefaultWatch);
 
   if (!primary) {
     console.error(
       `[engram] Secondary instance: MCP tools (pull/push/flag/ls/status) are fully functional. ` +
       `The receptor runs in the primary instance on port ${process.env.RECEPTOR_PORT ?? "3101"}: ` +
-      `engram_watch is forwarded there, and its signals for this project are fetched from there.`
+      `engram_watch is forwarded there, and its signals for this project are fetched from there. ` +
+      `This instance takes over if the primary exits.`
     );
   }
 
@@ -731,13 +739,8 @@ async function main() {
   // Load external executor definitions (executor-services.json)
   loadExternalServices();
 
-  // Watch starts by default on the primary instance, in plain mode: learn, persona and
-  // priorBlock stay opt-in through engram_watch start. ENGRAM_WATCH=off keeps it stopped.
   // Started after the executors are registered so the first fire has somewhere to go.
-  if (primary && !isWatchDisabled(process.env.ENGRAM_WATCH)) {
-    setWatch(true);
-    console.error("[engram] Receptor watch started (default; set ENGRAM_WATCH=off to disable)");
-  }
+  if (primary) startDefaultWatch();
 
   // Activate project for Digestor scope
   if (ctx.defaultProjectId) {
@@ -750,10 +753,8 @@ async function main() {
   const cleanup = () => {
     // Stop receptor watch — triggers persona finalize, session-point flush, weight snapshot
     // Only primary instance owns the receptor; secondary skips to avoid clobbering data.
-    if (isReceptorPrimary()) {
-      setWatch(false);
-      stopReceptorHttp(); // release port + remove discovery file
-    }
+    if (isReceptorPrimary()) setWatch(false);
+    stopReceptorHttp(); // primary: release port + remove discovery file; secondary: stop takeover
     closeAllMcpClients().catch(() => {});
     if (ctx.defaultProjectId) {
       deactivateProject(ctx, ctx.defaultProjectId).catch(() => {});

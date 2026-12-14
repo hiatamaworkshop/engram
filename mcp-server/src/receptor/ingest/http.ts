@@ -397,11 +397,10 @@ async function tryBind(resolve: (result: { primary: boolean }) => void): Promise
   // Port is in use — check if a live instance actually owns it
   const alive = await probePort(PREFERRED_PORT);
   if (alive) {
-    console.error(`[engram] Port ${PREFERRED_PORT} in use by live instance — running as secondary (will monitor).`);
+    console.error(`[engram] Port ${PREFERRED_PORT} in use by live instance — running as secondary (will take over if it exits).`);
     _isPrimary = false;
     resolve({ primary: false });
-    // The primary may die later — schedule background promotion to take over.
-    scheduleBackgroundPromotion();
+    scheduleTakeover();
     return;
   }
 
@@ -426,22 +425,25 @@ async function tryBind(resolve: (result: { primary: boolean }) => void): Promise
       console.error(`[engram] Port ${PREFERRED_PORT} now claimed by live instance — running as secondary.`);
       _isPrimary = false;
       resolve({ primary: false });
+      scheduleTakeover();
       return;
     }
     console.error(`[engram] Retry ${i + 1}/${RETRY_DELAYS_MS.length} — port still in TIME_WAIT...`);
   }
 
-  console.error(`[engram] All retries exhausted — running as secondary (will promote in background).`);
+  console.error(`[engram] All retries exhausted — running as secondary (will take over when the port is free).`);
   _isPrimary = false;
   resolve({ primary: false });
-
-  // Background promotion: keep trying to claim primary after startup completes.
-  // This covers the case where TIME_WAIT outlasts the initial retry window.
-  scheduleBackgroundPromotion();
+  scheduleTakeover();
 }
 
-export function startReceptorHttp(): Promise<{ primary: boolean }> {
+/**
+ * Bind the receptor port, or stay secondary while another instance holds it.
+ * onPromoted runs once if this instance starts secondary and takes over later.
+ */
+export function startReceptorHttp(onPromoted?: () => void): Promise<{ primary: boolean }> {
   if (_server) return Promise.resolve({ primary: _isPrimary });
+  _onPromoted = onPromoted;
 
   cleanStaleDiscovery();
 
@@ -450,63 +452,51 @@ export function startReceptorHttp(): Promise<{ primary: boolean }> {
   });
 }
 
-// ---- Background promotion ----
-// If initial retries fail (TIME_WAIT outlasted the window), keep trying
-// in the background so the instance can self-promote to primary once the
-// port is free — without requiring a VSCode restart.
+// ---- Takeover ----
+// A secondary keeps trying to bind the port for as long as it runs, so the
+// receptor comes back when the primary's session closes (or when TIME_WAIT
+// outlasts the startup retries). The bind itself is the liveness test: it
+// fails with EADDRINUSE while another instance holds the port. The new primary
+// starts with its own, empty receptor state.
 
-const BG_PROMOTE_INTERVAL_MS = 10_000; // check every 10s
-const BG_PROMOTE_MAX_ATTEMPTS = 18;    // give up after ~3 minutes
-let _bgPromoteTimer: ReturnType<typeof setTimeout> | null = null;
+const _promoteMs = parseInt(process.env.ENGRAM_PROMOTE_CHECK_MS ?? "", 10);
+const PROMOTE_CHECK_MS = Number.isFinite(_promoteMs) && _promoteMs > 0 ? _promoteMs : 10_000;
+let _promoteTimer: ReturnType<typeof setTimeout> | null = null;
+let _onPromoted: (() => void) | undefined;
 
-function scheduleBackgroundPromotion(): void {
-  let attempts = 0;
+function scheduleTakeover(): void {
+  if (_promoteTimer) return;
 
   const tick = async () => {
-    attempts++;
-    if (_isPrimary || _server) {
-      // Already promoted or server exists — stop
-      _bgPromoteTimer = null;
-      return;
-    }
-    if (attempts > BG_PROMOTE_MAX_ATTEMPTS) {
-      console.error(`[engram] Background promotion gave up after ${attempts - 1} attempts.`);
-      _bgPromoteTimer = null;
-      return;
-    }
-
-    // If a live instance appeared, stay secondary
-    const alive = await probePort(PREFERRED_PORT);
-    if (alive) {
-      console.error(`[engram] Background promotion: live instance detected — staying secondary.`);
-      _bgPromoteTimer = null;
-      return;
-    }
-
     try {
       if (await attemptBind()) {
-        console.error(`[engram] Receptor HTTP on 127.0.0.1:${_boundPort} (primary, background promotion)`);
-        _bgPromoteTimer = null;
+        _promoteTimer = null;
+        cleanStaleDiscovery(); // the previous primary may have left its portfile
+        console.error(`[engram] Receptor HTTP on 127.0.0.1:${_boundPort} (primary, took over)`);
+        _onPromoted?.();
         return;
       }
-    } catch {
-      // non-EADDRINUSE error — stop trying
-      _bgPromoteTimer = null;
+    } catch (err) {
+      console.error(`[engram] Receptor takeover stopped: ${(err as Error).message}`);
+      _promoteTimer = null;
       return;
     }
-
-    // Still TIME_WAIT — schedule next attempt
-    _bgPromoteTimer = setTimeout(tick, BG_PROMOTE_INTERVAL_MS);
+    arm();
   };
 
-  _bgPromoteTimer = setTimeout(tick, BG_PROMOTE_INTERVAL_MS);
+  // unref: the timer alone must not keep a disconnected instance running
+  const arm = () => {
+    _promoteTimer = setTimeout(tick, PROMOTE_CHECK_MS);
+    _promoteTimer.unref();
+  };
+  arm();
 }
 
 /** Stop HTTP server and clean up discovery file. */
 export function stopReceptorHttp(): void {
-  if (_bgPromoteTimer) {
-    clearTimeout(_bgPromoteTimer);
-    _bgPromoteTimer = null;
+  if (_promoteTimer) {
+    clearTimeout(_promoteTimer);
+    _promoteTimer = null;
   }
   stopDiscoveryWatch();
   if (_server) {

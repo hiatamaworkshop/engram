@@ -321,7 +321,7 @@ cd mcp-server && npm install && npm run build
 
 ## Known Constraints
 
-**One receptor per machine**: Only the primary MCP server instance runs the receptor, and which session's instance becomes primary depends on start order. Its signals follow the priority project (its own by default; switch with `engram_watch priority`), not the primary itself. If the primary exits, running secondaries do not take over; the next MCP server instance to start binds the port and begins with empty receptor state.
+**One receptor per machine**: Only the primary MCP server instance runs the receptor, and which session's instance becomes primary depends on start order. Its signals follow the priority project (its own by default; switch with `engram_watch priority`), not the primary itself. If the primary exits, one of the running secondaries binds the port within about 10 seconds; it begins with empty receptor state and starts watching by the same default as a new primary (`ENGRAM_WATCH`), so an earlier `engram_watch stop` does not carry over.
 
 **Gateway in Docker, receptor on host**: Gateway runs in Docker (embedding model isolation), but receptor must be on the host (stdio MCP constraint). Cross-boundary event routing (e.g., sink notifications → receptor hot-memo) requires HTTP through Docker's host network. This split is intentional but adds deployment complexity.
 

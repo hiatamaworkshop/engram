@@ -31,7 +31,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 ### 観測の入口（`ingest/`）
 | ファイル | 役割 |
 |---|---|
-| `http.ts` | localhost の HTTP 受け口（`/receptor`・`/turn`・`/debug`）。ポートを取れた主インスタンスだけが portfile を書き、消えたら書き直す |
+| `http.ts` | localhost の HTTP 受け口（`/receptor`・`/turn`・`/debug`）。ポートを取れた主インスタンスだけが portfile を書き、消えたら書き直す。従インスタンスはポートが空くまで確保を試し続け、主が終了したら引き継ぐ |
 | `hook-payload.ts` | hook の stdin JSON を `RawHookEvent` にする。エンジンを起こさずにテストできるよう `http.ts` から分けてある |
 | `project-tally.ts` | 届いたイベントを、hook の `cwd` から決めたプロジェクトごとに数える（C1）。`engram_watch status` に出すだけで、感情・発火・記録には使わない |
 | `normalizer.ts` | ツール名を、フレームワークに依らない `NormalizedEvent` に写す。他のモジュールは生のツール名を見ない |
