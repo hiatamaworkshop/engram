@@ -359,8 +359,13 @@ function shapePersonaForSphere(persona: Persona): PersonaPayload {
 }
 
 /**
- * Full pipeline: validate → shape → capsule → push (HTTP with JSONL fallback).
+ * Full pipeline: validate → shape → write locally → capsule → push (HTTP).
  * Persona must have ≥2 snapshots to be worth exporting.
+ *
+ * The local write is not a fallback: persona-prior.ts reads the next
+ * session's persona from sphere-ready.jsonl, so it is written whether or not
+ * the Facade accepts the push (roadmap C25). It goes first so a process that
+ * exits during the push still keeps it.
  */
 export async function exportPersona(persona: Persona): Promise<PersonaPayload | null> {
   if (persona.sessionMeta.snapshotCount < 2) {
@@ -369,21 +374,18 @@ export async function exportPersona(persona: Persona): Promise<PersonaPayload | 
   }
 
   const payload = shapePersonaForSphere(persona);
-  const capsule = personaToCapsule(payload);
-
-  const pushed = await pushToFacade(capsule);
-  if (!pushed) {
-    try {
-      fs.mkdirSync(SPHERE_OUTPUT_DIR, { recursive: true });
-      fs.appendFileSync(SPHERE_OUTPUT_PATH, JSON.stringify(payload) + "\n");
-      console.error(
-        `[sphere-shaper] wrote persona: dominant=${persona.emotionProfile.dominantAxis} ` +
-        `snaps=${persona.sessionMeta.snapshotCount}`,
-      );
-    } catch (err) {
-      console.error("[sphere-shaper] persona write error:", err);
-    }
+  try {
+    fs.mkdirSync(SPHERE_OUTPUT_DIR, { recursive: true });
+    fs.appendFileSync(SPHERE_OUTPUT_PATH, JSON.stringify(payload) + "\n");
+    console.error(
+      `[sphere-shaper] wrote persona: dominant=${persona.emotionProfile.dominantAxis} ` +
+      `snaps=${persona.sessionMeta.snapshotCount}`,
+    );
+  } catch (err) {
+    console.error("[sphere-shaper] persona write error:", err);
   }
+
+  await pushToFacade(personaToCapsule(payload));
 
   return payload;
 }
