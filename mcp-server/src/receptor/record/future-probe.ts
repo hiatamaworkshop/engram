@@ -12,11 +12,18 @@
 //   2. Post-filter by delta alignment + emotion proximity
 //
 // Trigger strength = emotionNorm × 0.6 + entropy × 0.4
-//   → scales search radius (calm=tight, intense=wide)
+//   → scales search radius (calm=wider, intense=tight). An agent deep in
+//   frustration is the most easily misled by a loosely related hit, so a
+//   stronger trigger admits only closer candidates and, past the
+//   frustration cut, only one (C21).
+//
+// Post-filter heuristics adjust the cosine score by a bounded additive
+// amount, never multiply it: a weak match cannot outrank a strong one on
+// tags alone.
 //
 // Three phases:
 //   1. buildQuery(): centroid + Δv + triggerStrength
-//   2. execute():    threshold search → delta+emotion post-filter
+//   2. execute():    threshold search → delta+emotion post-filter → select
 //   3. format():     output-router
 
 import type { EmotionVector, AgentState } from "../types.js";
@@ -37,6 +44,22 @@ const WINDOW_N_MAX_EXPAND = 3;
 
 /** Recency decay half-life in entries (not time). */
 const DECAY_HALF_LIFE = 3;
+
+/** Search threshold at triggerStrength 0 and its rise up to triggerStrength 1. */
+const THRESHOLD_CALM = 0.45;
+const THRESHOLD_RISE = 0.1;
+
+/** Largest amount the post-filter may add to or take from a cosine score. */
+export const MAX_SCORE_ADJUST = 0.1;
+
+/** Scale from the heuristic weight's distance from 1 to the score adjustment. */
+const ADJUST_SCALE = 0.1;
+
+/** Above this frustration only the single best result is returned. */
+export const FRUSTRATION_SINGLE = 0.5;
+
+/** Results returned otherwise. */
+const MAX_RESULTS = 5;
 
 // ---- Types ----
 
@@ -441,9 +464,7 @@ async function searchFixedNearCentroid(
  * Sphere nodes don't carry per-entry emotion vectors or embedding offsets).
  */
 export async function executeSearch(query: ProbeQuery, projectId?: string): Promise<ProbeResult[]> {
-  // Dynamic threshold: stronger trigger → lower threshold → wider search
-  // Floor at 0.3 to avoid noise; ceiling at 0.5 for calm state
-  const threshold = 0.5 - query.triggerStrength * 0.2;
+  const threshold = searchThreshold(query.triggerStrength);
 
   const results: ProbeResult[] = [];
 
@@ -475,14 +496,27 @@ export async function executeSearch(query: ProbeQuery, projectId?: string): Prom
   }
 
   // --- Remote: Facade /lookup (Sphere federation) ---
-  const facadeResults = await searchFacade(query);
+  const facadeResults = await searchFacade(query, threshold);
   for (const r of facadeResults) {
     results.push(r);
   }
 
-  // Sort by weighted score, descending
-  results.sort((a, b) => b.score - a.score);
-  return results.slice(0, 5);
+  return selectResults(results, query.emotion);
+}
+
+/**
+ * Minimum cosine a candidate needs. Rises with triggerStrength: the more
+ * intense the moment, the closer a candidate must be to be worth showing.
+ */
+export function searchThreshold(triggerStrength: number): number {
+  const t = Math.min(1, Math.max(0, triggerStrength));
+  return THRESHOLD_CALM + t * THRESHOLD_RISE;
+}
+
+/** Best results first; only one when frustration is high. */
+export function selectResults<T extends { score: number }>(results: T[], emotion: EmotionVector): T[] {
+  const limit = emotion.frustration > FRUSTRATION_SINGLE ? 1 : MAX_RESULTS;
+  return [...results].sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
 // ---- Facade search (Sphere federation) ----
@@ -495,7 +529,7 @@ export async function executeSearch(query: ProbeQuery, projectId?: string): Prom
  * Post-filter: tag heuristics only (Sphere nodes lack emotion/vector for delta alignment).
  * Facade limit: 3 per Sphere, max 5 Spheres (configured on facade side).
  */
-async function searchFacade(query: ProbeQuery): Promise<ProbeResult[]> {
+async function searchFacade(query: ProbeQuery, threshold: number): Promise<ProbeResult[]> {
   const meta = getProjectMeta();
   if (!meta?.facadeUrl) return [];
 
@@ -536,6 +570,7 @@ async function searchFacade(query: ProbeQuery): Promise<ProbeResult[]> {
 
     const results: ProbeResult[] = [];
     for (const r of data.results ?? []) {
+      if (r.score < threshold) continue;
       // Tag heuristic post-filter (Layer 3 only — no delta/emotion from Sphere)
       const payload = { tags: r.tags ?? [], state: "", outcome: "" };
       const filtered = applyPostFilter(r.score, payload, query);
@@ -604,8 +639,11 @@ async function searchQdrantWithThreshold(
  *    vector and current emotion. Similar emotional context → more relevant.
  *
  * 3. Tag heuristics: retained from v1 (gotcha boost under frustration, etc.)
+ *
+ * The layers' factors combine into one weight, which shifts the cosine score
+ * by at most ±MAX_SCORE_ADJUST.
  */
-function applyPostFilter(
+export function applyPostFilter(
   cosineScore: number,
   payload: Record<string, any>,
   query: ProbeQuery,
@@ -662,7 +700,11 @@ function applyPostFilter(
 
   if (payload.outcome === "resolved") weight *= 1.3;
 
-  return cosineScore * weight;
+  // The layers above multiply into one heuristic weight (≈0.2–4). Applied as a
+  // multiplier it let a barely-admitted candidate with the right tags outrank a
+  // much closer one; as a bounded addition it only reorders near-ties (C21).
+  const adjust = Math.max(-MAX_SCORE_ADJUST, Math.min(MAX_SCORE_ADJUST, (weight - 1) * ADJUST_SCALE));
+  return cosineScore + adjust;
 }
 
 // ---- Format for output ----
