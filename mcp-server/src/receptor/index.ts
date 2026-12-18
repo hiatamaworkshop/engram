@@ -30,6 +30,7 @@ import { applyLearnedDelta } from "./sense/learn.js";
 import { effectiveDelta } from "./sense/delta.js";
 import { buildPackage, savePackage, loadPackage } from "./experience/experience-package.js";
 import { observeEvent as observeAdoption, closeAdoption, clearAdoption, setDeliveryCarrier } from "./record/adoption.js";
+import { openPriorUptake, observePriorUptake, closePriorUptake, clearPriorUptake } from "./record/prior-uptake.js";
 
 // ---- Watch state (process-wide) ----
 // Everything learned from events lives in per-project scopes (scope.ts).
@@ -92,6 +93,7 @@ export function switchPriority(projectId: string): string {
   if (id === old) return `Priority: ${id} (unchanged)`;
   closeAdoption("priority switched");
   clearAdoption();
+  closePriorUptake("priority switched");
   drainRecommendations();
   clearSubsystem();
   skipPreNeuronAlerts();
@@ -504,6 +506,8 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
     const priorWeights = (wantPrior && !pkg) ? loadWeightSnapshot() : null;
     const priorHotPaths = (wantPrior && !pkg) ? loadHeatmapSnapshot() : null;
     const priorMethodCounts = (wantPrior && !pkg) ? loadCommanderCounts() : null;
+    // Read with or without priorBlock: uptake compares starts of both kinds (C22)
+    const uptakeHotPaths = priorHotPaths ?? loadHeatmapSnapshot();
 
     // Phase 2: Clear all state + truncate JSONL files for new session.
     // Scopes left from an earlier watch are dropped without a flush: the
@@ -516,6 +520,7 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
     clearPersonaState();
     clearSessionPoints();
     clearAdoption();
+    clearPriorUptake();
     clearLabelSampler();
 
     // Phase 3: Apply prior persona to the priority scope's fresh ambient,
@@ -563,6 +568,8 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
       }
     }
 
+    openPriorUptake({ priorBlock: wantPrior, injected: priorBlockMsg !== "" }, uptakeHotPaths);
+
     return { watching: true, message: `Receptor watch started.${priorBlockMsg}` };
   }
   if (!enabled && _watching) {
@@ -576,6 +583,7 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
     // Stop session point recording
     stopSessionPoints();
     closeAdoption();
+    closePriorUptake();
     // Final heatmap flush of every scope before stop
     for (const scope of _scopes.list()) {
       if (scope.heatmap.totalHits > 0) flushHeatmap(scope);
@@ -705,6 +713,7 @@ export function ingestEvent(raw: RawHookEvent, projectId?: string): void {
   commander.record(event);
   if (present) {
     observeAdoption(event, commander.shortSnapshot().pattern);
+    observePriorUptake(event);
     recordForLabel(event);
   }
 

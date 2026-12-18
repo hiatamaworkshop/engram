@@ -23,7 +23,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 ### 状態と中継（直下）
 | ファイル | 役割 |
 |---|---|
-| `index.ts` | 入口。watch の状態と優先プロジェクトを持ち、イベントをそのプロジェクトのスコープへ渡して各層へ中継する。提示（hotmemo・notify）と体験の層（session point・persona・adoption・labels・pre-neuron）は優先スコープからだけ入れる。外から使う API のほとんどはここから出る（978 行） |
+| `index.ts` | 入口。watch の状態と優先プロジェクトを持ち、イベントをそのプロジェクトのスコープへ渡して各層へ中継する。提示（hotmemo・notify）と体験の層（session point・persona・adoption・labels・pre-neuron）は優先スコープからだけ入れる。外から使う API のほとんどはここから出る（1051 行） |
 | `scope.ts` | プロジェクトごとのスコープ（C2）。heatmap・commander・ambient・meta・accumulator・hold・passive の不応期・normalizer と action-logger の直前状態を 1 つずつ持つ。`ScopeTable` が作成・30 分の無通信での破棄・上限 8 の LRU を受け持ち、優先スコープは捨てない |
 | `types.ts` | receptor の共有型。engram 本体（`../types.ts`）はここを import しない |
 | `data-dir.ts` | 実行時の出力先 `receptor-output/` を決める唯一の場所。`ENGRAM_DATA_DIR` で上書きできる |
@@ -71,6 +71,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 | `action-logger.ts` | 状態の遷移などの要点を、意味のラベルとして埋め込み、Qdrant の `action_log` に書く |
 | `future-probe.ts` | 最近の `action_log` の重心の近くにある知識を探して先に出す。Facade が設定されていればリモートも探す |
 | `adoption.ts` | 出した提案を、次の K 個のツール呼び出しでエージェントが使ったかを判定し、JSONL に記録する（学習には使わない） |
+| `prior-uptake.ts` | watch の start のあと最初の K 個のツール呼び出しが、前回のセッションの hot path に当たったかを、priorBlock を付けたかどうかと合わせて JSONL に記録する（学習には使わない。C22） |
 | `labels.ts` | 発火した窓を標本として残す。人が後で `label.ts` で誤差の向きを付ける |
 
 ### セッションをまたぐ体験（`experience/`）
