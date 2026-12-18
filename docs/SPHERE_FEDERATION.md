@@ -1,5 +1,7 @@
 # Sphere Federation — engram ↔ Sphere 双方向接続
 
+> 注記（2026-12-19、roadmap の C24）：engram・Sphere・Cairn の関係は https://engram-docs-8tj.pages.dev/engram/ecosystem が正本。この文書は 2026-03 時点の設計の記録。今のコードでは、Sphere との接続は `facadeUrl`（`ENGRAM_FACADE_URL` か `project-meta.json` の `facadeUrl`）を設定したときだけ動く。同梱の `project-meta.json` には無いので、既定では動かない。push（`experience/sphere-shaper.ts` の `exportEnrichedCentroid`・`exportPersona` → Facade `POST /push`）と lookup（`record/future-probe.ts` の `searchFacade` → Facade `POST /lookup`）の両方がコードに残っている。Facade は engram の外にあり、公開していない。`facadeUrl` が無いか push が通らないとき、enriched centroid の payload は `sphere-ready.jsonl` に書かれる。persona は push の成否にかかわらずそこに書かれる（C25）。
+
 > 注記（2026-12-10、roadmap の C19）：engram の mycelium 連携は撤去済み。receptor の `mycelium_filter`（`mycelium-cache.ts`・`mycelium-sink.ts`）と、gateway の `POST /mycelium/report`・`myceliumMetrics` の更新は、もうコードに無い。この文書の mycelium の記述は、当時の設計の記録として残している。
 
 > 2026-03-16 構想メモ。sphere-shaper 実装済み、Facade HTTP 配線実装済み（2026-03-18）。

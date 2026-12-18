@@ -1,5 +1,7 @@
 # Persona Loading System — 体験の構造的連続性
 
+> 注記（2026-12-19、roadmap の C24）：engram・Sphere・Cairn の関係は https://engram-docs-8tj.pages.dev/engram/ecosystem が正本。この文書の Sphere の記述は当時の設計の記録。Sphere との接続の今の状態は `SPHERE_FEDERATION.md` の冒頭の注記にある。
+
 > receptor のリングバッファ + shadow index + Data Cost パイプラインを統合した、セッション体験の再生システム。
 > 参照: [DATA_COST_PROTOCOL.md](DATA_COST_PROTOCOL.md), [PERSONA_DESIGN.md](PERSONA_DESIGN.md)
 

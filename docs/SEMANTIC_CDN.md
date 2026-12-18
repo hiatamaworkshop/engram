@@ -1,5 +1,7 @@
 # Semantic CDN — エージェントの意味的位置に基づく知識配信
 
+> 注記（2026-12-19、roadmap の C24）：engram・Sphere・Cairn の関係は https://engram-docs-8tj.pages.dev/engram/ecosystem が正本。この文書の Sphere の記述は当時の設計の記録。Sphere との接続の今の状態は `SPHERE_FEDERATION.md` の冒頭の注記にある。
+
 > 2026-03-17 設計構想。HOTLOAD_DESIGN.md の議論から派生。
 >
 > **更新 (2026-03-17)**: Sphere アクセスは Facade 経由の DNS ルーティングモデルに移行。

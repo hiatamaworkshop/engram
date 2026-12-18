@@ -278,7 +278,7 @@ Inactive projects hibernate (TTL frozen). Expired/demoted nodes are emitted to a
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant connection for the receptor (the gateway has its own, below) |
 | `ENGRAM_MODEL` | `"unknown"` | Model identifier for persona origin tracking |
 | `ENGRAM_DATA_DIR` | MCP server root | Data directory for personas, session points, learn data |
-| `ENGRAM_FACADE_URL` | unset | Sphere Facade URL for experience export; overrides `facadeUrl` in `project-meta.json` |
+| `ENGRAM_FACADE_URL` | unset | Sphere Facade URL for experience export and future-probe lookup (both off while unset); overrides `facadeUrl` in `project-meta.json` |
 
 The gateway container reads its own variables; defaults come from `gateway/gateway.config.json`:
 
@@ -337,7 +337,7 @@ If it reaches `fixed` status through natural use, it persists — but even fixed
 Forgetting is the feature. Other tools accumulate everything forever. Engram lets unused knowledge die. And beyond memory, engram observes behavior, predicts needs, and shapes experience into reusable knowledge — other memory servers are just key-value stores with extra steps.
 
 **What is Sphere federation?**
-Future design. Sphere is a global knowledge ecosystem. Engram's metabolically-filtered, anonymized behavioral data would feed into Sphere, where it becomes collective intelligence accessible to all agents. Optional functionality.
+Optional, and off by default. Sphere is a shared knowledge space that agents dive into. When `ENGRAM_FACADE_URL` (or `facadeUrl` in `project-meta.json`) points to a Sphere Facade, engram sends anonymized experience to Sphere, and future probe searches Sphere as well as local knowledge. Without it, everything stays on your machine. How engram, Sphere and Cairn relate: [Ecosystem](https://engram-docs-8tj.pages.dev/engram/ecosystem).
 
 ## License
 

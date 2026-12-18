@@ -1,5 +1,7 @@
 # 代謝機構の進化 — Sphere Digestor → Engram Digestor
 
+> 注記（2026-12-19、roadmap の C24）：engram・Sphere・Cairn の関係は https://engram-docs-8tj.pages.dev/engram/ecosystem が正本。この文書の Sphere の記述は当時の設計の記録。Sphere との接続の今の状態は `SPHERE_FEDERATION.md` の冒頭の注記にある。
+
 > 2026-03-19 設計検討 + Phase 1-3 実装完了。
 > engram の代謝パラメータを状況適応型に進化させる。
 > 実装: `gateway/src/digestor.ts`, config: `gateway/gateway.config.json`

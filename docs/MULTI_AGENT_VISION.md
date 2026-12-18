@@ -1,5 +1,7 @@
 # Multi-Agent Vision — Brain AI, Quantum Nodes, and Fractal Architecture
 
+> 注記（2026-12-19、roadmap の C24）：engram・Sphere・Cairn の関係は https://engram-docs-8tj.pages.dev/engram/ecosystem が正本。この文書の Sphere の記述は当時の設計の記録。Sphere との接続の今の状態は `SPHERE_FEDERATION.md` の冒頭の注記にある。
+
 > 注記（2026-12-10、roadmap の C19）：engram の mycelium 連携は撤去済み。receptor の `mycelium_filter`（`mycelium-cache.ts`・`mycelium-sink.ts`）と、gateway の `POST /mycelium/report`・`myceliumMetrics` の更新は、もうコードに無い。この文書の mycelium の記述は、当時の設計の記録として残している。
 
 > 未来構想ドキュメント。実装済みの receptor/persona/prior-block を基盤に、異種 AI 協調とスケーラブルなオーケストレーションを構想する。
