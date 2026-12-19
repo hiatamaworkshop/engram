@@ -70,6 +70,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 |---|---|
 | `action-logger.ts` | 状態の遷移などの要点を、意味のラベルとして埋め込み、Qdrant の `action_log` に書く |
 | `future-probe.ts` | 最近の `action_log` の重心の近くにある知識を探して先に出す。Facade が設定されていればリモートも探す |
+| `failure-recall.ts` | ツールの失敗（エラー本文と失敗したコマンド）から、同じ問題についての engram の知識を 0 件か 1 件選ぶ。珍しい識別子の一致で候補を絞り、embedding の近さで並べる。`git-commit` のノードと `action_log` は返さない（C28。receptor にはまだ組み込んでいない） |
 | `adoption.ts` | 出した提案を、次の K 個のツール呼び出しでエージェントが使ったかを判定し、JSONL に記録する（学習には使わない） |
 | `prior-uptake.ts` | watch の start のあと最初の K 個のツール呼び出しが、前回のセッションの hot path に当たったかを、priorBlock を付けたかどうかと合わせて JSONL に記録する（学習には使わない。C22） |
 | `labels.ts` | 発火した窓を標本として残す。人が後で `label.ts` で誤差の向きを付ける |
@@ -93,6 +94,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 | `simulate.ts` | 時刻を進めながら合成イベントを流すシミュレーター。`npx tsx src/receptor/dev/simulate.ts [scenario]` |
 | `simulate-env.ts` | シミュレーターを本番から切り離す。ネットワークを塞ぎ、データを一時ディレクトリに向ける。`ENGRAM_SIM_LIVE=1` で切り離さない |
 | `label.ts` | `labels.ts` の標本に人がラベルを付ける CLI |
+| `replay-failures.ts` | 過去の会話ログ（`~/.claude/projects`）の失敗を `failure-recall.ts` に流し直し、提示の件数と、失敗と知識の組を出す。失敗の時点より前の知識だけを探す。Qdrant と gateway が要る（読むだけ）。`npx tsx src/receptor/dev/replay-failures.ts [--jsonl <file>]` |
 | `test-probe.ts` | future-probe から sphere-shaper までを手で確かめるスクリプト。Qdrant と gateway が要る |
 
 ## 外から使う公開 API
