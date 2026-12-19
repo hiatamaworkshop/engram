@@ -62,6 +62,13 @@ export class AmbientEstimator {
       return;
     }
 
+    // Seeded by applyPrior: the first event only starts the clock. Without
+    // this the elapsed time would be "since 1970" and replace the seed.
+    if (this.lastUpdateTs === 0) {
+      this.lastUpdateTs = nowMs;
+      return;
+    }
+
     const dt = nowMs - this.lastUpdateTs;
     if (dt <= 0) return;
 
@@ -85,6 +92,11 @@ export class AmbientEstimator {
     return this.ema[axis];
   }
 
+  /** The tracked baseline, or null when no event has reached this estimator. */
+  observedBaseline(): Record<EmotionAxis, number> | null {
+    return this.lastUpdateTs === 0 ? null : { ...this.ema };
+  }
+
   get isSilenced(): boolean {
     return this.silenced;
   }
@@ -106,13 +118,19 @@ export class AmbientEstimator {
    * Apply prior persona data to seed initial state.
    * Called after clear() during watch start when a prior persona is available.
    * Sets EMA baselines and field adjustments from the persona's adapted thresholds.
+   * A seeded baseline lasts until the next silence gap or heatmap shift.
    */
   applyPrior(
     emaSeeds: Partial<Record<EmotionAxis, number>>,
     fieldSeeds: Partial<Record<EmotionAxis, number>>,
   ): void {
     for (const axis of AXES) {
-      if (emaSeeds[axis] !== undefined) this.ema[axis] = level(axis, emaSeeds[axis]);
+      if (emaSeeds[axis] !== undefined) {
+        this.ema[axis] = level(axis, emaSeeds[axis]);
+        // Leave silence, or the first update() overwrites the seed
+        this.silenced = false;
+        this.lastUpdateTs = 0;
+      }
       if (fieldSeeds[axis] !== undefined) this.fieldAdjustment[axis] = fieldSeeds[axis];
     }
   }

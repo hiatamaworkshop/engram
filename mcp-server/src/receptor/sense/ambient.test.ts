@@ -41,3 +41,22 @@ describe("seeking baseline", () => {
     assert.equal(a.baseline("frustration"), 0.2);
   });
 });
+
+describe("seeded baseline", () => {
+  it("is kept through the first event, then tracks the events", () => {
+    const a = new AmbientEstimator();
+    a.applyPrior({ frustration: 0.4 }, {});
+    a.update(emotion({}), 1_000_000);
+    assert.equal(a.baseline("frustration"), 0.4);
+    a.update(emotion({ frustration: 0.8 }), 1_000_000 + MIN);
+    assert.ok(a.baseline("frustration") > 0.4 && a.baseline("frustration") < 0.8);
+  });
+
+  it("is replaced after a silence gap, like any baseline", () => {
+    const a = new AmbientEstimator();
+    a.applyPrior({ frustration: 0.4 }, {});
+    a.update(emotion({}), 1_000_000);
+    a.update(emotion({ frustration: 0.1 }), 1_000_000 + profile.ambient.silenceGateMs + 1);
+    assert.equal(a.baseline("frustration"), 0.1);
+  });
+});

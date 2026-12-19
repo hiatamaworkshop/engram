@@ -1090,15 +1090,17 @@ setWatch(true)
   ├── loadPrior(ambient)
   │   ├── sphere-ready.jsonl を末尾から走査
   │   ├── 最新の type:"persona" を取得（7日以内）
-  │   ├── ambient.applyPrior(meanEmotion, fieldAdjustment)
-  │   │   ├── EMA ← persona.emotionProfile.meanEmotion
-  │   │   └── fieldAdjustment ← persona.adaptedThresholds.fieldAdjustment
+  │   ├── ambient.applyPrior(emaSeed, fieldAdjustment)
+  │   │   ├── EMA ← persona.emotionProfile.emaSeed（stop 時点の優先プロジェクトの ema。無ければ入れない）
+  │   │   └── fieldAdjustment ← persona.fieldAdjustment
   │   └── stderr: [persona-prior] loaded: dominant=flow state=deep_work snaps=5 age=2h
   └── watching = true
 ```
 
 **設計原則**:
 - prior は初期シードであり命令ではない。新しいイベントが蓄積すると EMA が自然に上書きする
+- EMA のシードは最初のイベントでは上書きしない。沈黙ゲート（3分）か Heatmap Shift の再シードまで効く（roadmap の C23）
+- `meanEmotion`（良い瞬間のスナップショットの平均）は表示と記録用で、閾値には使わない
 - 7日以上経過した persona は適用しない（環境が変化している可能性）
 - sphere-ready.jsonl が空、または persona がない場合は何もしない（ゼロスタート）
 - watch status に `Prior: flow/deep_work (5 snaps)` と表示される
@@ -1280,7 +1282,7 @@ sphere-ready.jsonl の各行は `type` フィールドで識別可能:
 
 | フィールド | 内容 |
 |-----------|------|
-| `emotionProfile` | meanEmotion (スナップショット群平均), variance (品質指標), dominantAxis |
+| `emotionProfile` | meanEmotion (スナップショット群平均), emaSeed (stop 時点の ema), dominantAxis |
 | `adaptedThresholds` | mean (ambient 学習結果平均), fieldAdjustment (Meta C フィールド平均) |
 | `patternDistribution` | 行動パターン (implementation/exploration/...) の出現比率（スナップショット群から） |
 | `stateDistribution` | エージェント状態 (deep_work/exploring/stuck/...) の滞在比率（スナップショット群から） |

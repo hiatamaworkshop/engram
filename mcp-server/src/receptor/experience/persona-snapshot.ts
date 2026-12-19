@@ -80,7 +80,9 @@ export interface Persona {
 
   // ---- Core lens: what gets applied ----
   emotionProfile: {
-    meanEmotion: Record<EmotionAxis, number>;   // EMA baseline seed
+    meanEmotion: Record<EmotionAxis, number>;   // mean over the snapshots — description only
+    /** The ambient EMA when the session stopped: what the next one starts from. */
+    emaSeed?: Record<EmotionAxis, number>;
     dominantAxis: EmotionAxis;                   // highest absolute mean — showcase label
   };
   fieldAdjustment: Record<EmotionAxis, number>;  // MetaNeuron C field seed
@@ -170,6 +172,7 @@ export function finalizeSession(
   learnedDelta: Record<string, number>,
   projectMeta?: ProjectMeta,
   model?: string,
+  emaSeed?: Record<EmotionAxis, number>,
 ): Persona | null {
   if (_snapshots.length < MIN_SNAPSHOTS) {
     console.error(`[persona] skip: ${_snapshots.length} snapshots (need >=${MIN_SNAPSHOTS})`);
@@ -185,7 +188,13 @@ export function finalizeSession(
     return null;
   }
 
-  return _buildPersona(elapsedMs, learnedDelta, confidenceAvg, projectMeta, model);
+  const persona = _buildPersona(elapsedMs, learnedDelta, confidenceAvg, projectMeta, model);
+  if (emaSeed) {
+    const rounded = {} as Record<EmotionAxis, number>;
+    for (const axis of AXES) rounded[axis] = _round3(emaSeed[axis]);
+    persona.emotionProfile.emaSeed = rounded;
+  }
+  return persona;
 }
 
 /** Clear all state (called on watch start). Truncates JSONL for new session. */
@@ -262,7 +271,7 @@ function _buildPersona(
 ): Persona {
   const n = _snapshots.length;
 
-  // ---- Core lens: emotion mean (EMA seed) ----
+  // ---- Emotion mean over the snapshots ----
   const meanEmotion = {} as Record<EmotionAxis, number>;
   const emotionVariance = {} as Record<EmotionAxis, number>;
 

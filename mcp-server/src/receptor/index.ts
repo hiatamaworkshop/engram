@@ -154,6 +154,7 @@ function primaryScope(): ReceptorScope {
 /** Inspection (tests, status): a scope's emotion, signals, event count and top paths. */
 export function getScopeState(projectId: string): {
   eventCount: number; emotion: EmotionVector; signals: FireSignal[]; topPaths: string[];
+  baseline: Record<EmotionAxis, number> | null;
 } | null {
   const scope = _scopes.get(projectId);
   if (!scope) return null;
@@ -162,6 +163,7 @@ export function getScopeState(projectId: string): {
     emotion: { ...scope.lastEmotion },
     signals: [...scope.lastSignals],
     topPaths: scope.heatmap.topPaths(10).map(p => p.path),
+    baseline: scope.ambient.observedBaseline(),
   };
 }
 
@@ -607,7 +609,10 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
     if (_personaMode || _priorBlockMode) {
       try {
         const model = process.env.ENGRAM_MODEL || undefined;
-        finalizedPersona = personaFinalizeSession(elapsed * 1000, effectiveDelta(), getProjectMeta() ?? undefined, model);
+        finalizedPersona = personaFinalizeSession(
+          elapsed * 1000, effectiveDelta(), getProjectMeta() ?? undefined, model,
+          primary.ambient.observedBaseline() ?? undefined,
+        );
         if (finalizedPersona && _personaMode) {
           exportPersona(finalizedPersona).catch(e => console.error("[receptor] persona export error:", e));
           personaMsg = ` Persona exported (${personaSnapshotCount()} snapshots).`;

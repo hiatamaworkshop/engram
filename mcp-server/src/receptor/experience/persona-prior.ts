@@ -255,11 +255,9 @@ export function applyLens(persona: Persona, ambient: AmbientEstimator): SwapResu
 function applyPersona(persona: Persona, ambient: AmbientEstimator): void {
   const fieldAdj = (persona as any).fieldAdjustment
     ?? (persona as any).adaptedThresholds?.fieldAdjustment;
-  if (fieldAdj) {
-    ambient.applyPrior(persona.emotionProfile.meanEmotion, fieldAdj);
-  } else {
-    ambient.applyPrior(persona.emotionProfile.meanEmotion, {} as any);
-  }
+  // Only emaSeed seeds the EMA: meanEmotion is the mean of the moments that
+  // went well, and as a baseline it would bias the thresholds (C23).
+  ambient.applyPrior(persona.emotionProfile.emaSeed ?? {}, fieldAdj ?? {});
 }
 
 /** Derive dominant state from stateDistribution. */
