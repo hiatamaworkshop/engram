@@ -9,8 +9,9 @@
 
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import type { EmotionVector } from "../types.js";
+import type { EmotionVector, ProjectMeta } from "../types.js";
 import { executeSearch, type ProbeQuery } from "./future-probe.js";
+import { setProjectMeta } from "../experience/sphere-shaper.js";
 
 interface Candidate {
   id: string;
@@ -94,6 +95,16 @@ describe("future probe post-filter", () => {
     assert.equal(results[0].id, "close");
   });
 
+  it("caps the tag lift at MAX_SCORE_ADJUST", async () => {
+    // Unbounded, this weight (1.5 × 1.3 × 1.3) would add 0.15 and put 0.56 above 0.68.
+    engramCandidates = [
+      { id: "weak-tagged", score: 0.56, payload: { summary: "weak-tagged", tags: ["gotcha"], state: "stuck", outcome: "resolved" } },
+      node("closer", 0.68),
+    ];
+    const results = await executeSearch(query(frustrated, 1));
+    assert.equal(results[0].id, "closer");
+  });
+
   it("still lets the heuristics break a near-tie", async () => {
     engramCandidates = [
       { id: "tagged", score: 0.6, payload: { summary: "tagged", tags: ["gotcha"], state: "stuck" } },
@@ -101,6 +112,25 @@ describe("future probe post-filter", () => {
     ];
     const results = await executeSearch(query({ ...calm, frustration: 0.6 }, 0.5));
     assert.equal(results[0].id, "tagged");
+  });
+});
+
+describe("future probe facade results", () => {
+  afterEach(() => setProjectMeta(null as unknown as ProjectMeta));
+
+  it("drops facade results below the same threshold as the local ones", async () => {
+    setProjectMeta({ techStack: [], domain: [], facadeUrl: "http://facade.test" });
+    globalThis.fetch = (async (url: string | URL) => {
+      if (!String(url).startsWith("http://facade.test/")) return new Response(JSON.stringify({ result: [] }));
+      const results = [
+        { id: "remote-far", score: 0.5, summary: "far", sphereId: "s" },
+        { id: "remote-close", score: 0.7, summary: "close", sphereId: "s" },
+      ];
+      return new Response(JSON.stringify({ results }));
+    }) as typeof fetch;
+
+    const ids = (await executeSearch(query(calm, 1))).map(r => r.id); // threshold 0.55
+    assert.deepEqual(ids, ["remote-close"]);
   });
 });
 

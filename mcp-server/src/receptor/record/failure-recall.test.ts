@@ -64,6 +64,44 @@ describe("recall", () => {
     assert.equal(recall(index, { text: "ENOENT: kazuh_home Desktop_Various", ignore: ["kazuh_home"] }), null);
   });
 
+  it("drops a folder glued to other text, but keeps URL parts and npm scopes", () => {
+    const glued: KnowledgeNode = { id: "k-glued", summary: "watcher_cfg lives in my_dir", projectId: "a" };
+    assert.equal(recall(buildIndex([glued, ...filler]), { text: "Error watcher_cfg: open(my_dir/sub/a.ts)" }), null);
+
+    const url: KnowledgeNode = { id: "k-url", summary: "known issue in org_name repo_name", projectId: "a" };
+    const hit = recall(buildIndex([url, ...filler]), { text: "see https://github.com/org_name/repo_name/issues/1" });
+    assert.equal(hit?.node.id, "k-url");
+
+    const scoped: KnowledgeNode = { id: "k-scope", summary: "modelcontextprotocol sdk needs ESM_ONLY import", projectId: "a" };
+    const scopeHit = recall(buildIndex([scoped, ...filler]), {
+      text: "ERR_REQUIRE_ESM ESM_ONLY @modelcontextprotocol/sdk", command: "node node_modules/@modelcontextprotocol/sdk/x.js",
+    });
+    assert.equal(scopeHit?.node.id, "k-scope");
+    assert.ok(scopeHit!.shared.includes("modelcontextprotocol"));
+  });
+
+  it("matches a member access by its camelCase part", () => {
+    const fsNode: KnowledgeNode = { id: "k-fs", summary: "readFileSync on a locked file throws EBUSY_LOCK on Windows", projectId: "a" };
+    const hit = recall(buildIndex([fsNode, ...filler]), { text: "at fs.readFileSync (node:fs:441) EBUSY_LOCK" });
+    assert.equal(hit?.node.id, "k-fs");
+    assert.ok(hit!.shared.includes("readfilesync"));
+  });
+
+  it("does not take a common word in caps as an identifier", () => {
+    const prose: KnowledgeNode = { id: "k-caps", summary: "the test path was wrong", projectId: "a" };
+    assert.equal(recall(buildIndex([prose, ...filler]), { text: "FAIL: TEST PATH" }), null);
+  });
+
+  it("keeps a recurring identifier rare enough as the knowledge grows", () => {
+    // ENOENT_X and lockfile_v2 each appear in 4 nodes: too common among 10, rare among 200.
+    const recurring = (i: number): KnowledgeNode => ({ id: `r${i}`, summary: `ENOENT_X with lockfile_v2 case ${i}`, projectId: "a" });
+    const pad = (k: number) => Array.from({ length: k }, (_, i) => ({ id: `p${i}`, summary: `unrelated layout note ${i}`, projectId: "b" }));
+    const nodes = [0, 1, 2, 3].map(recurring);
+    const text = "ENOENT_X: lockfile_v2 missing";
+    assert.equal(recall(buildIndex([...nodes, ...pad(6)]), { text }), null);
+    assert.ok(recall(buildIndex([...nodes, ...pad(196)]), { text }));
+  });
+
   it("needs the identifier in the error text, not only in the command", () => {
     const env: KnowledgeNode = { id: "k-env", summary: "set PYTHONIOENCODING to utf8 before pytest", projectId: "a" };
     const index = buildIndex([env, ...filler]);
@@ -120,5 +158,49 @@ describe("loadKnowledge", () => {
   it("returns [] when Qdrant is unreachable", async () => {
     globalThis.fetch = (async () => { throw new Error("down"); }) as typeof fetch;
     assert.deepEqual(await loadKnowledge(), []);
+  });
+
+  let calls = 0;
+  const serve = (summary: string) => {
+    globalThis.fetch = (async () => {
+      calls++;
+      return new Response(JSON.stringify({ result: { points: [{ id: summary, payload: { summary } }], next_page_offset: null } }));
+    }) as typeof fetch;
+  };
+  const down = () => { globalThis.fetch = (async () => { calls++; throw new Error("down"); }) as typeof fetch; };
+
+  it("reuses the cache, and reads again when asked for fresh", async () => {
+    calls = 0;
+    serve("first");
+    await loadKnowledge();
+    serve("second");
+    assert.deepEqual((await loadKnowledge()).map(n => n.id), ["first"]);
+    assert.equal(calls, 1);
+    assert.deepEqual((await loadKnowledge({ fresh: true })).map(n => n.id), ["second"]);
+    assert.equal(calls, 2);
+  });
+
+  it("keeps the last nodes when Qdrant fails after a read", async () => {
+    serve("kept");
+    await loadKnowledge();
+    down();
+    assert.deepEqual((await loadKnowledge({ fresh: true })).map(n => n.id), ["kept"]);
+  });
+
+  it("does not ask a failed Qdrant again for a while", async () => {
+    calls = 0;
+    down();
+    await loadKnowledge();
+    await loadKnowledge();
+    await loadKnowledge();
+    assert.equal(calls, 1);
+  });
+});
+
+describe("isRecallable", () => {
+  it("never returns _engram_system nodes", () => {
+    const system: KnowledgeNode = { ...cp932, id: "k-system", projectId: "_engram_system" };
+    assert.equal(recall(buildIndex([system, ...filler]), { text: failure }), null);
+    assert.equal(recall(buildIndex([system, cp932, ...filler]), { text: failure })?.node.id, "k-cp932");
   });
 });

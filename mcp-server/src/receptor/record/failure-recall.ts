@@ -23,8 +23,17 @@
 const QDRANT_URL = process.env.QDRANT_URL || "http://localhost:6333";
 const ENGRAM_COLLECTION = "engram";
 
-/** A token is rare when at most this many nodes contain it. */
+/**
+ * A token is rare when at most this many nodes contain it, or at most
+ * RARE_FRACTION of the nodes once that is more: a fixed count would drop a
+ * recurring problem's identifiers as the knowledge grows.
+ */
 export const MAX_DOC_FREQ = 3;
+const RARE_FRACTION = 0.025;
+
+export function rareLimit(nodeCount: number): number {
+  return Math.max(MAX_DOC_FREQ, Math.floor(nodeCount * RARE_FRACTION));
+}
 
 /** Rare tokens a node must share with the failure to be a candidate. */
 export const MIN_SHARED = 2;
@@ -34,6 +43,9 @@ const FAILURE_TEXT_MAX = 300;
 
 /** Knowledge is re-read from Qdrant at most this often. */
 const CACHE_TTL_MS = 5 * 60_000;
+
+/** After a failed read, Qdrant is not asked again for this long. */
+const FAILURE_BACKOFF_MS = 30_000;
 
 /** Projects whose nodes are instructions, not knowledge. */
 const EXCLUDED_PROJECTS = new Set(["_engram_system"]);
@@ -49,6 +61,9 @@ const STOP = new Set([
   "github.com", "localhost",
   // log levels: all caps, so they would pass as identifiers
   "warning", "warn", "info", "debug", "fatal", "notice", "import",
+  // other common words that pass as identifiers when printed in caps
+  "fail", "pass", "test", "path", "home", "json", "post", "head", "main",
+  "none", "todo", "html", "yaml", "usage",
 ]);
 
 // ---- Types ----
@@ -114,16 +129,29 @@ export function failureText(raw: string): string {
 
 // ---- Tokens ----
 
+// ASCII only: an error with no ASCII identifier (a Japanese-only message from
+// a localized shell) never matches, as stored knowledge is written in English.
 const TOKEN = /[A-Za-z_][A-Za-z0-9_.\-]{3,}/g;
 
-/** Lowercased tokens of s, each with whether it looks like an identifier. */
+/** Last parts that make a dotted token a file or host name, not a member access. */
+const FILE_OR_HOST = /\.(md|ts|tsx|js|mjs|cjs|json|jsonl|txt|py|sh|ps1|cmd|bat|ya?ml|toml|log|html?|css|lock|exe|dll|com|org|io|dev|net)$/i;
+
+/**
+ * Lowercased tokens of s, each with whether it looks like an identifier. A
+ * dotted member access (fs.readFileSync) also yields its parts, each judged
+ * on its own shape; a file or host name (items.md) does not.
+ */
 export function tokenize(s: string): Map<string, boolean> {
   const out = new Map<string, boolean>();
-  for (const m of s.match(TOKEN) ?? []) {
-    const raw = m.replace(/[.\-]+$/, "");
-    if (raw.length < 4) continue;
+  const add = (raw: string) => {
+    if (raw.length < 4) return;
     const key = raw.toLowerCase();
     out.set(key, (out.get(key) ?? false) || isIdentifier(raw));
+  };
+  for (const m of s.match(TOKEN) ?? []) {
+    const raw = m.replace(/[.\-]+$/, "");
+    add(raw);
+    if (raw.includes(".") && !FILE_OR_HOST.test(raw)) for (const part of raw.split(".")) add(part);
   }
   return out;
 }
@@ -133,7 +161,9 @@ export function tokenize(s: string): Map<string, boolean> {
  * underscore, camelCase, or is all caps (ENOENT). Left out: ledger ids (C21,
  * c199), since the same id means different items in different projects, and
  * dotted or hyphenated words (items.md, opt-in), which on the 2026-12-19
- * replay matched file names in printed output rather than the problem.
+ * replay matched file names in printed output rather than the problem (a
+ * dotted token's parts are judged separately, see tokenize). Numbers alone
+ * (401, 3100) are not tokens: they are line numbers and counts as often.
  */
 export function isIdentifier(raw: string): boolean {
   if (/^[A-Za-z]\d+$/.test(raw)) return false;
@@ -147,14 +177,19 @@ export function isIdentifier(raw: string): boolean {
  * Directory segments of the paths in s (all but each path's last segment).
  * Where a file lives says nothing about what went wrong, and on the replay
  * shared folder names (programming, dockerfiles) were the commonest false
- * match.
+ * match. Returned as tokens, so a segment glued to other text
+ * (`open(my_dir/a.ts)`) still drops `my_dir`. URLs and npm scopes
+ * (`@scope/pkg`) are names, not folders, and are kept.
  */
 export function pathDirectories(s: string): string[] {
   const out: string[] = [];
   for (const chunk of s.split(/[\s'"`]+/)) {
-    if (!/[\\/]/.test(chunk)) continue;
+    if (!/[\\/]/.test(chunk) || chunk.includes("://")) continue;
     const segs = chunk.split(/[\\/]+/).filter(Boolean);
-    out.push(...segs.slice(0, -1));
+    for (const seg of segs.slice(0, -1)) {
+      if (seg.startsWith("@")) continue;
+      out.push(...tokenize(seg).keys());
+    }
   }
   return out;
 }
@@ -196,13 +231,15 @@ export function buildIndex(nodes: KnowledgeNode[]): RecallIndex {
  */
 export function recall(index: RecallIndex, query: FailureQuery): Recall | null {
   const command = query.command ?? "";
-  const ignore = new Set(
-    [...(query.ignore ?? []), ...pathDirectories(query.text), ...pathDirectories(command)].map(t => t.toLowerCase()),
-  );
+  const ignore = new Set([
+    ...[...(query.ignore ?? [])].flatMap(t => [...tokenize(t).keys()]),
+    ...pathDirectories(query.text), ...pathDirectories(command),
+  ]);
   const textTokens = tokenize(query.text);
   const qTokens = new Map(textTokens);
   for (const t of tokenize(command).keys()) if (!qTokens.has(t)) qTokens.set(t, false);
   const n = index.docs.length;
+  const maxDocFreq = rareLimit(n);
   const candidates: Recall[] = [];
 
   for (const doc of index.docs) {
@@ -213,7 +250,7 @@ export function recall(index: RecallIndex, query: FailureQuery): Recall | null {
     for (const [t, shaped] of qTokens) {
       if (!doc.tokens.has(t) || STOP.has(t) || ignore.has(t)) continue;
       const df = index.docFreq.get(t) ?? 0;
-      if (df === 0 || df > MAX_DOC_FREQ) continue;
+      if (df === 0 || df > maxDocFreq) continue;
       shared.push(t);
       lexical += Math.log(n / df);
       identifier ||= shaped; // only error-text tokens carry the shape
@@ -238,14 +275,19 @@ function cosine(a: number[], b: number[]): number {
 // ---- Knowledge from Qdrant ----
 
 let _cache: { at: number; nodes: KnowledgeNode[] } | null = null;
+let _failedAt = 0;
 
 /**
  * All engram nodes with their vectors, across projects (a gotcha met in one
- * project is often the answer in another). Cached for CACHE_TTL_MS. Returns
- * [] when Qdrant is unreachable.
+ * project is often the answer in another). Cached for CACHE_TTL_MS. When
+ * Qdrant fails, returns the last nodes read ([] if none) and does not ask
+ * again for FAILURE_BACKOFF_MS, so a stopped Qdrant does not cost a timeout
+ * on every failure.
  */
 export async function loadKnowledge(opts: { fresh?: boolean } = {}): Promise<KnowledgeNode[]> {
   if (!opts.fresh && _cache && Date.now() - _cache.at < CACHE_TTL_MS) return _cache.nodes;
+  if (!opts.fresh && Date.now() - _failedAt < FAILURE_BACKOFF_MS) return _cache?.nodes ?? [];
+  const failed = () => { _failedAt = Date.now(); return _cache?.nodes ?? []; };
   const nodes: KnowledgeNode[] = [];
   let offset: unknown = undefined;
   try {
@@ -256,7 +298,7 @@ export async function loadKnowledge(opts: { fresh?: boolean } = {}): Promise<Kno
         body: JSON.stringify({ limit: 256, with_payload: true, with_vector: true, offset }),
         signal: AbortSignal.timeout(5_000),
       });
-      if (!res.ok) return _cache?.nodes ?? [];
+      if (!res.ok) return failed();
       const data = (await res.json()) as {
         result: { points: Array<{ id: string; vector?: number[]; payload: Record<string, any> }>; next_page_offset?: unknown };
       };
@@ -264,8 +306,9 @@ export async function loadKnowledge(opts: { fresh?: boolean } = {}): Promise<Kno
       offset = data.result?.next_page_offset ?? undefined;
     } while (offset !== undefined && offset !== null);
   } catch {
-    return _cache?.nodes ?? [];
+    return failed();
   }
+  _failedAt = 0;
   _cache = { at: Date.now(), nodes };
   return nodes;
 }
@@ -287,4 +330,5 @@ function toNode(p: { id: string; vector?: number[]; payload: Record<string, any>
 /** Reset the knowledge cache (for testing). */
 export function clearFailureRecall(): void {
   _cache = null;
+  _failedAt = 0;
 }
