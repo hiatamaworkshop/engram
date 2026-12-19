@@ -69,8 +69,8 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 | ファイル | 役割 |
 |---|---|
 | `action-logger.ts` | 状態の遷移などの要点を、意味のラベルとして埋め込み、Qdrant の `action_log` に書く |
-| `future-probe.ts` | 最近の `action_log` の重心の近くにある知識を探して先に出す。Facade が設定されていればリモートも探す |
-| `failure-recall.ts` | ツールの失敗（エラー本文と失敗したコマンド）から、同じ問題についての engram の知識を 0 件か 1 件選ぶ。珍しい識別子の一致で候補を絞り、embedding の近さで並べる。`git-commit` のノードと `action_log` は返さない（C28。receptor にはまだ組み込んでいない） |
+| `future-probe.ts` | 知識を先に出す。直近 10 分の失敗があれば `failure-recall.ts` で引いた知識を先頭に、続けて最近の `action_log` の重心の近くの engram の知識と、Facade が設定されていればリモートを出す。同じノードは watch の 1 回の start から stop までに 1 回だけ。`action_log` は結果に出さない（C29） |
+| `failure-recall.ts` | ツールの失敗（エラー本文と失敗したコマンド）から、同じ問題についての engram の知識を 0 件か 1 件選ぶ。珍しい識別子の一致で候補を絞り、embedding の近さで並べる。`git-commit` のノードと `action_log` は返さない（C28）。エラー本文はスコープのメモリ（`scope.lastFailure`）にだけ持ち、記録・Sphere・Facade には出さない。並べるために、ローカルの gateway の `/embed` には送る |
 | `adoption.ts` | 出した提案を、次の K 個のツール呼び出しでエージェントが使ったかを判定し、JSONL に記録する（学習には使わない） |
 | `prior-uptake.ts` | watch の start のあと最初の K 個のツール呼び出しが、前回のセッションの hot path に当たったかを、priorBlock を付けたかどうかと合わせて JSONL に記録する（学習には使わない。C22） |
 | `labels.ts` | 発火した窓を標本として残す。人が後で `label.ts` で誤差の向きを付ける |

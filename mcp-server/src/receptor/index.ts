@@ -206,6 +206,8 @@ export interface ExecutorContext {
   present: boolean;
   pattern: PatternKind;
   entropy: number;
+  /** The scope's latest tool failure, handed over once (memory only, C29). */
+  takeFailure?: () => RecentFailure | null;
 }
 
 // Re-export registry API so callers can register executors via receptor/index
@@ -219,7 +221,8 @@ import { registerExecutor as _regExec, resolveAndExecute } from "./dispatch/regi
 import { routeOutput as _routeOut, type OutputConfig } from "./dispatch/output-router.js";
 import { formatSubsystemResults as _fmtSub, formatSubsystemDcp, clearSubsystem } from "./dispatch/subsystem-fifo.js";
 import { recordAction, clearActionLogger, type ActionSnapshot } from "./record/action-logger.js";
-import { buildQuery, buildEnrichedCentroid, executeSearch, formatResults, clearFutureProbe, type ProbeContext } from "./record/future-probe.js";
+import { runProbe, buildEnrichedCentroid, formatResults, clearFutureProbe, type ProbeContext, type RecentFailure } from "./record/future-probe.js";
+import { failureText } from "./record/failure-recall.js";
 import { exportEnrichedCentroid, exportPersona, setProjectMeta, getProjectMeta, buildProjectMeta } from "./experience/sphere-shaper.js";
 import projectMetaFile from "./experience/project-meta.json" with { type: "json" };
 import {
@@ -355,7 +358,8 @@ _regExec("action_logger", {
 });
 
 // ---- Internal executor: future_probe ----
-// Predictive knowledge supply — computes Δv, projects future position, searches.
+// Knowledge supply: what the latest failure recalls (C29), then what lies
+// near the recent behaviour centroid.
 
 _regExec("future_probe", {
   type: "internal",
@@ -368,10 +372,7 @@ _regExec("future_probe", {
       projectId: context.projectId,
     };
 
-    const query = await buildQuery(probeCtx);
-    if (!query) return; // insufficient history
-
-    const results = await executeSearch(query, probeCtx.projectId);
+    const results = await runProbe(probeCtx, context.takeFailure?.() ?? null);
     if (results.length === 0) return;
 
     const raw = formatResults(results);
@@ -384,7 +385,7 @@ _regExec("future_probe", {
       projectId: context.projectId,
       present: context.present,
     });
-    console.error(`[receptor] future_probe: ${results.length} predictions (α=${query.alpha.toFixed(2)})`);
+    console.error(`[receptor] future_probe: ${results.length} results (${results.map(r => r.source).join(",")})`);
 
     // Sphere data shaping: enrich centroid → anonymize → write to sphere-ready.jsonl
     buildEnrichedCentroid(probeCtx).then(enriched => {
@@ -417,6 +418,11 @@ function executeAutoQueue(scope: ReceptorScope, present: boolean): void {
     present,
     pattern: scope.commander.shortSnapshot().pattern,
     entropy: scope.heatmap.entropy(),
+    takeFailure: () => {
+      const f = scope.lastFailure;
+      scope.lastFailure = null;
+      return f;
+    },
   };
 
   for (const method of queue) {
@@ -698,6 +704,14 @@ export function ingestEvent(raw: RawHookEvent, projectId?: string): void {
 
   const event = normalize(raw, scope.normalizer);
   if (!event) return;
+
+  // Failure recall (C29): keep the latest error text in this scope's memory
+  // only. It is not part of the event, so no record or sink sees it.
+  if (event.result === "failure" && raw.error_text) {
+    const input = raw.tool_input ?? {};
+    const command = String(input.command ?? input.pattern ?? input.file_path ?? "").slice(0, 200);
+    scope.lastFailure = { text: failureText(raw.error_text), command, ts: event.ts };
+  }
 
   _eventCount++;
   scope.eventCount++;

@@ -80,6 +80,7 @@ function parseFailure(event: RawHookEvent, json: Record<string, unknown>): RawHo
   }
 
   const error = typeof json.error === "string" ? json.error : "";
+  if (error) event.error_text = error;
 
   if (SHELL_TOOLS.has(event.tool_name)) {
     // Only an explicit exit code counts. Any other failure text (timeouts,

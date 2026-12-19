@@ -74,6 +74,8 @@ export interface FailureQuery {
   vector?: number[];
   /** Tokens never to match on (segments of the cwd and home dir). */
   ignore?: Iterable<string>;
+  /** Node ids never to return (already shown this session). */
+  exclude?: ReadonlySet<string>;
 }
 
 export interface Recall {
@@ -204,6 +206,7 @@ export function recall(index: RecallIndex, query: FailureQuery): Recall | null {
   const candidates: Recall[] = [];
 
   for (const doc of index.docs) {
+    if (query.exclude?.has(doc.node.id)) continue;
     const shared: string[] = [];
     let lexical = 0;
     let identifier = false;

@@ -39,6 +39,12 @@ export interface RawHookEvent {
   interrupted?: boolean;    // Bash: user pressed Ctrl-C — not a command failure
   empty?: boolean;          // shell: non-zero exit the tool declared benign (grep no match)
   failed?: boolean;         // non-shell tool reported via PostToolUseFailure
+  /**
+   * PostToolUseFailure's error text. Can hold secrets: it is kept only in
+   * the scope's memory for failure recall (C29) and never recorded or sent
+   * out. normalize() does not carry it.
+   */
+  error_text?: string;
   // Claude Code hooks provide these fields
   prompt_content?: string;  // UserPromptSubmit: raw user text (used for length only)
 }

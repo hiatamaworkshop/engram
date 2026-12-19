@@ -25,9 +25,16 @@
 //   1. buildQuery(): centroid + Δv + triggerStrength
 //   2. execute():    threshold search → delta+emotion post-filter → select
 //   3. format():     output-router
+//
+// C29: the centroid alone never reached stored knowledge (action_log labels
+// carry no content), and its action_log hits were the only thing it ever
+// showed. runProbe() now puts first the knowledge recalled from the latest
+// tool failure (failure-recall.ts), and action_log is no longer a result.
+// The centroid search of the engram collection and the Facade lookup stay.
 
 import type { EmotionVector, AgentState } from "../types.js";
 import { getProjectMeta } from "../experience/sphere-shaper.js";
+import { buildIndex, loadKnowledge, recall } from "./failure-recall.js";
 
 // ---- Config ----
 
@@ -81,13 +88,29 @@ export interface ProbeQuery {
   windowSize: number;     // actual entries used per window
 }
 
-interface ProbeResult {
+export interface ProbeResult {
   id: string;
   score: number;
   summary: string;
   tags?: string[];
-  source: "action_log" | "engram" | "sphere";
+  source: "failure" | "engram" | "sphere";
 }
+
+/**
+ * A tool failure kept in the scope's memory for recall (C29). Can hold
+ * secrets: it goes to failure recall and the local gateway's /embed only,
+ * never to action_log, sphere-ready.jsonl, the Facade or a file.
+ */
+export interface RecentFailure {
+  /** Error text cut with failureText(). */
+  text: string;
+  /** Command, pattern or file name that failed. */
+  command: string;
+  ts: number;
+}
+
+/** A failure older than this is no longer what the agent is stuck on. */
+export const FAILURE_MAX_AGE_MS = 10 * 60_000;
 
 interface ActionLogPoint {
   vector: number[];
@@ -453,10 +476,79 @@ async function searchFixedNearCentroid(
 
 // ---- Search execution (swappable target) ----
 
+// ---- Probe (failure recall first, then the centroid search) ----
+
+/** Nodes already shown, per project, since the watch started. */
+const _shown = new Map<string, Set<string>>();
+
+function shownFor(projectId: string): Set<string> {
+  let s = _shown.get(projectId);
+  if (!s) { s = new Set(); _shown.set(projectId, s); }
+  return s;
+}
+
+/**
+ * Directory segments of the home dir: in most error texts, telling nothing.
+ * Folders inside the error text itself are dropped by failure recall.
+ */
+function homeSegments(): string[] {
+  const home = process.env.HOME || process.env.USERPROFILE || "";
+  return home.split(/[\\/]+/).filter(s => s.length >= 4);
+}
+
+/**
+ * The one engram node most likely about this failure that this project has
+ * not been shown since the watch started, or null. The error text goes only
+ * to the local gateway's /embed, to order several candidates.
+ */
+export async function recallForFailure(failure: RecentFailure, projectId: string): Promise<ProbeResult | null> {
+  const nodes = await loadKnowledge();
+  if (nodes.length === 0) return null;
+  const index = buildIndex(nodes);
+  const query = { text: failure.text, command: failure.command, ignore: homeSegments(), exclude: shownFor(projectId) };
+  if (!recall(index, query)) return null;
+  const vector = (await embed(failure.text)) ?? undefined;
+  const hit = recall(index, { ...query, vector });
+  if (!hit) return null;
+  shownFor(projectId).add(hit.node.id);
+  return {
+    id: hit.node.id,
+    score: hit.similarity ?? 0,
+    summary: hit.node.summary,
+    tags: hit.node.tags,
+    source: "failure",
+  };
+}
+
+/**
+ * What the future probe shows: knowledge recalled from a recent failure,
+ * then the centroid search (engram collection and Facade). Nothing when
+ * neither finds anything. Under high frustration only the first.
+ */
+export async function runProbe(ctx: ProbeContext, failure: RecentFailure | null): Promise<ProbeResult[]> {
+  const projectId = ctx.projectId ?? "unknown";
+  const results: ProbeResult[] = [];
+  if (failure && Date.now() - failure.ts <= FAILURE_MAX_AGE_MS) {
+    const hit = await recallForFailure(failure, projectId);
+    if (hit) results.push(hit);
+  }
+  const query = await buildQuery(ctx);
+  if (query) {
+    const shown = shownFor(projectId);
+    const rest = (await executeSearch(query, ctx.projectId))
+      .filter(r => !shown.has(r.id) && !results.some(x => x.id === r.id));
+    for (const r of rest) shown.add(r.id);
+    results.push(...rest);
+  }
+  return results.slice(0, ctx.emotion.frustration > FRUSTRATION_SINGLE ? 1 : MAX_RESULTS);
+}
+
 /**
  * Execute search against local Qdrant + Facade (Sphere federation).
  *
- * 1. Local: action_log + engram (Qdrant) with threshold search + post-filter
+ * 1. Local: engram (Qdrant) with threshold search + post-filter. action_log
+ *    is no longer searched (C29): its hits were only labels of the agent's
+ *    own recent behaviour, the very points the centroid is made of.
  * 2. Remote: Facade /lookup → Sphere /sphere/explore (if facadeUrl configured)
  * 3. Merge all results, sort by weighted score, return top 5
  *
@@ -467,19 +559,6 @@ export async function executeSearch(query: ProbeQuery, projectId?: string): Prom
   const threshold = searchThreshold(query.triggerStrength);
 
   const results: ProbeResult[] = [];
-
-  // --- Local: action_log ---
-  const actionResults = await searchQdrantWithThreshold(
-    ACTION_LOG_COLLECTION, query.vector, 10, threshold, projectId,
-  );
-  for (const r of actionResults) {
-    results.push({
-      id: r.id,
-      score: applyPostFilter(r.score, r.payload, query, r.vector),
-      summary: r.payload.text || `[${r.payload.state}] entropy=${r.payload.entropy}`,
-      source: "action_log",
-    });
-  }
 
   // --- Local: engram ---
   const engramResults = await searchQdrantWithThreshold(
@@ -715,16 +794,15 @@ export function applyPostFilter(
 export function formatResults(results: ProbeResult[]): string {
   if (results.length === 0) return "";
   const srcLabel = (s: ProbeResult["source"]) =>
-    s === "action_log" ? "past" : s === "sphere" ? "sphere" : "knowledge";
+    s === "failure" ? "for this failure" : s === "sphere" ? "sphere" : "knowledge";
   const lines = results.map(r => {
-    const tags = r.tags ? ` [${r.tags.join(",")}]` : "";
+    const tags = r.tags?.length ? ` [${r.tags.join(",")}]` : "";
     return `${srcLabel(r.source)}: ${r.summary}${tags} (${r.score.toFixed(2)})`;
   });
   return lines.join("\n");
 }
 
-/** Reset state (for testing). Centroid mode is stateless — nothing to clear. */
+/** Forget which nodes were shown (watch stop starts a new session). */
 export function clearFutureProbe(): void {
-  // No-op: centroid is computed from action_log on each call.
-  // Kept for API compatibility with index.ts setWatch(false).
+  _shown.clear();
 }

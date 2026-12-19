@@ -71,6 +71,14 @@ describe("PostToolUseFailure", () => {
     assert.equal(e?.result, "failure");
   });
 
+  it("keeps the error text on the raw event, not on the normalized one (C29)", () => {
+    const raw = parseHookPayload(fail("Bash", { command: "python x.py" }, "Exit code 1\nUnicodeEncodeError: 'cp932'"));
+    assert.equal(raw?.error_text, "Exit code 1\nUnicodeEncodeError: 'cp932'");
+    assert.equal(JSON.stringify(normalize(raw!)).includes("cp932"), false);
+    const read = parseHookPayload(fail("Read", { file_path: "/x" }, "File does not exist."));
+    assert.equal(read?.error_text, "File does not exist.");
+  });
+
   it("PowerShell non-zero exit is failure", () => {
     const e = resultOf(fail("PowerShell", { command: "cmd /c exit 5" }, "Exit code 5"));
     assert.equal(e?.result, "failure");

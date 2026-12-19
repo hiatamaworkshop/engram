@@ -21,6 +21,7 @@ import { EmotionAccumulator, createHoldState, type HoldState } from "./sense/emo
 import { createPassiveState, type PassiveState } from "./dispatch/passive.js";
 import { createNormalizerState, type NormalizerState } from "./ingest/normalizer.js";
 import { createKeypointTrack, type KeypointTrack } from "./record/action-logger.js";
+import type { RecentFailure } from "./record/future-probe.js";
 
 export class ReceptorScope {
   readonly heatmap = new PathHeatmap();
@@ -37,6 +38,11 @@ export class ReceptorScope {
   eventCount = 0;
   lastEmotion: EmotionVector = { ...ZERO_EMOTION };
   lastSignals: FireSignal[] = [];
+  /**
+   * The latest tool failure, for failure recall (C29). Memory only: never
+   * recorded, never sent out. The future probe takes it once.
+   */
+  lastFailure: RecentFailure | null = null;
   /** Wall clock of the last event or turn routed here. Drives expiry. */
   lastSeenAt: number;
   lastHeatmapFlush = 0;
