@@ -183,3 +183,32 @@ describe("runProbe", () => {
     assert.equal(urls.some(u => u.includes("/collections/action_log/points/search")), false, urls.join("\n"));
   });
 });
+
+describe("a run of failures without edits (C31)", () => {
+  const ok = { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "npm run build" }, tool_response: { stdout: "done" } };
+  const flowGate = () => /\[A\] Flow gate: (\S+)/.exec(receptor.formatState())?.[1];
+
+  before(() => {
+    actionLog = [];
+    clearFutureProbe();
+    clearFailureRecall();
+    receptor.setPriorityProject("beta");
+    receptor.setWatch(false);
+    receptor.setWatch(true);
+  });
+
+  it("fires the future probe after work that closed the flow gate", async () => {
+    // Steady successful commands first, as in the live check: flow rises.
+    for (let i = 0; i < 12; i++) receptor.ingestEvent(parseHookPayload(ok)!, "beta");
+    assert.equal(flowGate(), "ACTIVE");
+
+    // Then the same command fails, retried without editing a file.
+    const shown = () => read("receptor-results.jsonl").split("\n").some(l => l.includes('"projectId":"beta"') && l.includes("for this failure"));
+    for (let i = 0; i < 12 && !shown(); i++) {
+      receptor.ingestEvent(parseHookPayload(failurePayload)!, "beta");
+      await new Promise(r => setTimeout(r, 20));
+    }
+    await until(shown);
+    assert.equal(flowGate(), "open");
+  });
+});

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { generateSignals, resetHoldState } from "./emotion.js";
 import { onFireSignals, onDispatch } from "../dispatch/passive.js";
 import { ZERO_EMOTION } from "../types.js";
-import type { EmotionVector } from "../types.js";
+import type { EmotionVector, FireSignal } from "../types.js";
 
 const emotion = (over: Partial<EmotionVector>): EmotionVector => ({ ...ZERO_EMOTION, ...over });
 
@@ -51,5 +51,26 @@ describe("seeking signal strength", () => {
     const afterFirst = fired.filter((id) => id === "path_suggest").length;
     spike();
     assert.equal(fired.filter((id) => id === "path_suggest").length, afterFirst);
+  });
+});
+
+describe("flow gate (C31)", () => {
+  beforeEach(() => resetHoldState());
+  const busy = emotion({ flow: 0.9, frustration: 0.9 });
+
+  it("holds back the other signals while flowing, and reports them", () => {
+    const heldBack: FireSignal[] = [];
+    const kinds = generateSignals(busy, undefined, { agentState: "deep_work", pattern: "implementation" }, undefined, heldBack)
+      .map((s) => s.kind);
+    assert.deepEqual(kinds, ["flow_active"]);
+    assert.deepEqual(heldBack.map((s) => s.kind), ["frustration_spike"]);
+  });
+
+  it("stays open while stuck: a run of failures is not flow", () => {
+    for (const ctx of [{ agentState: "stuck", pattern: "implementation" }, { agentState: "deep_work", pattern: "trial_error" }] as const) {
+      resetHoldState();
+      const kinds = generateSignals(busy, undefined, ctx).map((s) => s.kind);
+      assert.deepEqual(kinds, ["frustration_spike"], JSON.stringify(ctx));
+    }
   });
 });

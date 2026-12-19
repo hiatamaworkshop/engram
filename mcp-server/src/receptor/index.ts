@@ -767,14 +767,17 @@ export function ingestEvent(raw: RawHookEvent, projectId?: string): void {
 
   // Generate fire signals with dynamic thresholds + hold/release (B neuron output)
   // Signals carry full context: emotion vector + agentState + pattern
+  const heldBack: FireSignal[] = [];
   scope.lastSignals = generateSignals(scope.lastEmotion, ambient, {
     agentState: metaNeuron.state,
     pattern: shortSnap.pattern,
-  }, scope.hold);
+  }, scope.hold, heldBack);
   const signals = scope.lastSignals;
 
-  // Meta: flow disruption (spike during flow → push flow down)
-  const disruptions = metaNeuron.checkFlowDisruption(scope.lastEmotion, signals);
+  // Meta: flow disruption (spike during flow → push flow down). It reads the
+  // spikes the gate held back: the gated list holds only flow_active, so
+  // flow could never be pushed down while it fired (C31).
+  const disruptions = metaNeuron.checkFlowDisruption(scope.lastEmotion, [...signals, ...heldBack]);
   for (const d of disruptions) {
     accumulator.disrupt(d.axis, d.delta);
   }
@@ -953,9 +956,11 @@ export function formatState(): string {
   // ---- A: Flow gate (hard neuron) ----
   const flowThr = ambient.effectiveThreshold("flow");
   const flowVal = state.lastEmotion.flow;
-  const flowFiring = flowVal >= flowThr;
+  const flowFiring = scope.lastSignals.some(s => s.kind === "flow_active");
+  const gateNote = flowFiring ? "ACTIVE — suppressing all"
+    : flowVal >= flowThr ? "open (stuck: a run of failures is not flow)" : "open";
   lines.push("");
-  lines.push(`[A] Flow gate: ${flowFiring ? "ACTIVE — suppressing all" : "open"}`);
+  lines.push(`[A] Flow gate: ${gateNote}`);
   lines.push(`    flow ${bar(flowVal, 1)} ${flowVal.toFixed(2)}  thr=${flowThr.toFixed(2)}`);
 
   // ---- B: Emotion engine (soft neuron) ----

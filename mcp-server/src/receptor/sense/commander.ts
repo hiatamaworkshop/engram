@@ -13,6 +13,7 @@ export type { PatternKind } from "../types.js";
 
 const SHORT_WINDOW_MS = 300_000;     // 5 minutes — spike detection
 const MEDIUM_WINDOW_MS = 1_800_000;  // 30 minutes — trend detection
+const MIN_RETRY_FAILS = 3;           // shell failures that make a retry run trial_error
 // Meta window = entire session (no eviction)
 
 export interface WindowSnapshot {
@@ -138,7 +139,7 @@ export class Commander {
 
     const total = events.length;
     const bashFailRate = bashTotal > 0 ? bashFails / bashTotal : 0;
-    const pattern = this._classifyPattern(counts, total, editBashAlternation, bashFailRate);
+    const pattern = this._classifyPattern(counts, total, editBashAlternation, bashFailRate, bashFails);
     const turns = this._turnsInWindow(windowMs);
     const toolsPerTurn = turns > 0 ? total / turns : 0;
 
@@ -150,6 +151,7 @@ export class Commander {
     total: number,
     editBashAlternation: number,
     bashFailRate: number,
+    bashFails: number,
   ): PatternKind {
     if (total === 0) return "stagnation";
 
@@ -161,6 +163,9 @@ export class Commander {
 
     // Trial-and-error: high alternation with failures
     if (editBashAlternation >= 3 && bashFailRate > 0.4) return "trial_error";
+    // Retrying a command without editing a file: most shell runs fail. Counted
+    // as implementation, it added flow and closed the flow gate (C31).
+    if (bashFails >= MIN_RETRY_FAILS && bashFailRate > 0.5) return "trial_error";
 
     // Delegation: Agent calls dominate
     if (counts.delegation >= total * 0.3) return "delegation";

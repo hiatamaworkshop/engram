@@ -183,11 +183,18 @@ export interface SignalContext {
   pattern: PatternKind;
 }
 
+/**
+ * Fire signals for this emotion. When flow fires, it is the only signal
+ * returned (the A gate) and the others go into `suppressed`, so a caller can
+ * still see what flow held back. The gate stays open while the agent is
+ * stuck or in trial and error: a run of failures is not flow (C31).
+ */
 export function generateSignals(
   emotion: EmotionVector,
   ambient?: AmbientEstimator,
   ctx?: SignalContext,
   holdState: HoldState = _holdState,
+  suppressed?: FireSignal[],
 ): FireSignal[] {
   const signals: FireSignal[] = [];
   const ts = Date.now();
@@ -232,54 +239,64 @@ export function generateSignals(
     return false;
   }
 
-  // flow suppresses all other signals
-  if (shouldFire("flow")) {
-    signals.push(sig("flow_active", emotion.flow));
+  // flow suppresses all other signals, unless the agent is stuck
+  const gated = !isStuck(ctx) && shouldFire("flow");
+  const rest = otherSignals();
+  if (gated) {
+    suppressed?.push(...rest);
+    return [sig("flow_active", emotion.flow)];
+  }
+  return rest;
+
+  function otherSignals(): FireSignal[] {
+    // A compound may need one side of the signed seeking axis.
+    // compound_frustration_seeking was frustration + hunger before hunger was
+    // folded into negative seeking: frustration with curiosity is not stuck.
+    const seekingSideOk = (c: (typeof COMPOUNDS)[number]): boolean =>
+      c.seekingSign === undefined
+      || (c.seekingSign === "negative" ? emotion.seeking < 0 : emotion.seeking > 0);
+
+    // Compound signals (from profile)
+    for (const compound of COMPOUNDS) {
+      if (!seekingSideOk(compound)) continue;
+      const fires = compound.requires.map(axis => shouldFire(axis));
+      if (fires.every(Boolean)) {
+        const intensities = compound.requires.map(axis => magnitude(axis));
+        const intensity = compound.intensity === "max"
+          ? Math.max(...intensities)
+          : intensities.reduce((a, b) => a + b, 0);
+        signals.push(sig(compound.id as FireSignalKind, intensity));
+        if (compound.priority) return signals;
+      }
+    }
+
+    // Individual spikes
+    const checks: Array<[EmotionAxis, FireSignalKind]> = [
+      ["frustration", "frustration_spike"],
+      ["seeking", "seeking_spike"],
+      ["confidence", "confidence_sustained"],
+      ["fatigue", "fatigue_rising"],
+    ];
+
+    for (const [axis, kind] of checks) {
+      // Skip axes already consumed by compounds
+      const inCompound = COMPOUNDS.some(c =>
+        c.requires.includes(axis) && seekingSideOk(c) && c.requires.every(a => shouldFire(a)),
+      );
+      if (inCompound) continue;
+
+      if (shouldFire(axis)) {
+        signals.push(sig(kind, magnitude(axis)));
+      }
+    }
+
     return signals;
   }
+}
 
-  // A compound may need one side of the signed seeking axis.
-  // compound_frustration_seeking was frustration + hunger before hunger was
-  // folded into negative seeking: frustration with curiosity is not stuck.
-  const seekingSideOk = (c: (typeof COMPOUNDS)[number]): boolean =>
-    c.seekingSign === undefined
-    || (c.seekingSign === "negative" ? emotion.seeking < 0 : emotion.seeking > 0);
-
-  // Compound signals (from profile)
-  for (const compound of COMPOUNDS) {
-    if (!seekingSideOk(compound)) continue;
-    const fires = compound.requires.map(axis => shouldFire(axis));
-    if (fires.every(Boolean)) {
-      const intensities = compound.requires.map(axis => magnitude(axis));
-      const intensity = compound.intensity === "max"
-        ? Math.max(...intensities)
-        : intensities.reduce((a, b) => a + b, 0);
-      signals.push(sig(compound.id as FireSignalKind, intensity));
-      if (compound.priority) return signals;
-    }
-  }
-
-  // Individual spikes
-  const checks: Array<[EmotionAxis, FireSignalKind]> = [
-    ["frustration", "frustration_spike"],
-    ["seeking", "seeking_spike"],
-    ["confidence", "confidence_sustained"],
-    ["fatigue", "fatigue_rising"],
-  ];
-
-  for (const [axis, kind] of checks) {
-    // Skip axes already consumed by compounds
-    const inCompound = COMPOUNDS.some(c =>
-      c.requires.includes(axis) && seekingSideOk(c) && c.requires.every(a => shouldFire(a)),
-    );
-    if (inCompound) continue;
-
-    if (shouldFire(axis)) {
-      signals.push(sig(kind, magnitude(axis)));
-    }
-  }
-
-  return signals;
+/** Stuck or in trial and error: the flow gate does not apply (C31). */
+export function isStuck(ctx?: SignalContext): boolean {
+  return ctx?.agentState === "stuck" || ctx?.pattern === "trial_error";
 }
 
 // ---- Format helpers ----
