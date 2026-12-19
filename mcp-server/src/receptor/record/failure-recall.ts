@@ -38,6 +38,16 @@ export function rareLimit(nodeCount: number): number {
 /** Rare tokens a node must share with the failure to be a candidate. */
 export const MIN_SHARED = 2;
 
+/**
+ * Candidates whose embedding is less similar than this are not returned (C32).
+ * Each node is shown once a session, so repeated failures walk down the
+ * candidates; on the 2026-12-19 run the second firing returned an unrelated
+ * node at 0.10. Hits and misses both lay at 0.27–0.38, so this drops only
+ * such outliers and does not separate hits from misses. A candidate with no
+ * similarity (no vector on either side) is kept and ordered by rarity.
+ */
+export const MIN_SIMILARITY = 0.2;
+
 /** Characters of the failure text kept as the query. */
 const FAILURE_TEXT_MAX = 300;
 
@@ -227,7 +237,7 @@ export function buildIndex(nodes: KnowledgeNode[]): RecallIndex {
  * (the command only adds supporting tokens: an env var or flag in it is not
  * what failed). Directory segments of paths never match. Candidates are
  * ordered by embedding similarity when vectors exist, otherwise by the
- * rarity of what they share.
+ * rarity of what they share; one below MIN_SIMILARITY is dropped.
  */
 export function recall(index: RecallIndex, query: FailureQuery): Recall | null {
   const command = query.command ?? "";
@@ -257,6 +267,7 @@ export function recall(index: RecallIndex, query: FailureQuery): Recall | null {
     }
     if (shared.length < MIN_SHARED || !identifier) continue;
     const similarity = query.vector && doc.node.vector ? cosine(query.vector, doc.node.vector) : undefined;
+    if (similarity !== undefined && similarity < MIN_SIMILARITY) continue;
     candidates.push({ node: doc.node, shared, lexical, similarity });
   }
 

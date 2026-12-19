@@ -117,6 +117,20 @@ describe("recall", () => {
     assert.equal(recall(index, { text: failure, vector: [0.1, 0.9] })?.node.id, "b");
     assert.equal(recall(index, { text: failure, vector: [0.9, 0.1] })?.node.id, "a");
   });
+
+  it("drops a candidate below the similarity floor, even when it is the only one (C32)", () => {
+    // cos([1, 0], [0.1, 1]) ≈ 0.10, the outlier seen on 2026-12-19
+    const far: KnowledgeNode = { ...cp932, id: "far", vector: [0.1, 1] };
+    assert.equal(recall(buildIndex([far, ...filler]), { text: failure, vector: [1, 0] }), null);
+    const near: KnowledgeNode = { ...cp932, id: "near", vector: [1, 0.2] };
+    assert.equal(recall(buildIndex([far, near, ...filler]), { text: failure, vector: [1, 0] })?.node.id, "near");
+  });
+
+  it("keeps a candidate with no vector, ordered by the shared tokens alone (C32)", () => {
+    const noVec: KnowledgeNode = { ...cp932, id: "no-vec" };
+    assert.equal(recall(buildIndex([noVec, ...filler]), { text: failure, vector: [1, 0] })?.node.id, "no-vec");
+    assert.equal(recall(buildIndex([noVec, ...filler]), { text: failure })?.node.id, "no-vec");
+  });
 });
 
 describe("failureText", () => {
