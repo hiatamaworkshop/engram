@@ -16,6 +16,7 @@ process.env.ENGRAM_DATA_DIR = home;
 
 const receptor = await import("./index.js");
 const { loadSavedWatch } = await import("./watch-resume.js");
+const { parseHookPayload } = await import("./ingest/hook-payload.js");
 const saved = join(home, "receptor-output", "watch-options.json");
 
 /** The primary exits and another instance, of project `own`, becomes primary. */
@@ -75,30 +76,73 @@ describe("startDefaultWatch", () => {
   }
 });
 
-describe("Prior Block on the default start", () => {
-  const pkgPath = join(home, "receptor-output", "experience-package.json");
-  const uptake = join(home, "receptor-output", "prior-uptake.jsonl");
-  const lastUptake = () => JSON.parse(readFileSync(uptake, "utf-8").trim().split("\n").pop()!);
-  const writePackage = () => writeFileSync(pkgPath, JSON.stringify({
-    $schema: "experience-package-v1", ts: Date.now(), persona: null, priorBlock: [["A", 1]],
-  }));
-
-  it("is not shown or recorded as injected, since its reply only goes to a log", () => {
-    receptor.runWatchCommand({ action: "start", priorBlock: true });
-    receptor.setWatch(false);
-    writePackage();
-    receptor.setPriorityProject("gamma");
-    const msg = receptor.startDefaultWatch();
-    assert.equal(receptor.getWatchOptions().priorBlock, true);
-    assert.doesNotMatch(msg, /\["A",1\]/);
-    assert.deepEqual([lastUptake().priorBlock, lastUptake().injected], [true, false]);
+describe("Prior Block on the default start (C34)", () => {
+  const out = join(home, "receptor-output");
+  const uptake = join(out, "prior-uptake.jsonl");
+  const rows = () => existsSync(uptake)
+    ? readFileSync(uptake, "utf-8").trim().split("\n").filter(Boolean).map(l => JSON.parse(l)) : [];
+  const read = (path: string) => ({
+    hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: path }, tool_response: {},
   });
 
-  it("is shown and recorded as injected on an explicit start", () => {
-    writePackage();
+  /** A saved priorBlock start, then a handover with a previous session to show. */
+  function defaultStartWithBlock(): string {
+    receptor.runWatchCommand({ action: "start", priorBlock: true, priority: "gamma" });
+    receptor.setWatch(false);
+    writeFileSync(join(out, "experience-package.json"), JSON.stringify({
+      $schema: "experience-package-v1", ts: Date.now(), persona: null, priorBlock: [["A", 1]],
+    }));
+    writeFileSync(join(out, "heatmap.json"), JSON.stringify({ topPaths: [{ path: "/w/hot.ts", count: 3 }] }));
+    rmSync(uptake, { force: true });
+    receptor.setPriorityProject("gamma");
+    return receptor.startDefaultWatch();
+  }
+  const feed = (n: number, path: string) => {
+    for (let i = 0; i < n; i++) receptor.ingestEvent(parseHookPayload(read(path))!, "gamma");
+  };
+
+  it("is delivered once to the priority project, and the window counts from there", () => {
+    const msg = defaultStartWithBlock();
+    assert.doesNotMatch(msg, /\["A",1\]/);
+    feed(12, "/w/other.ts"); // before delivery: not counted
+    assert.deepEqual(rows(), []);
+
+    assert.deepEqual(receptor.drainPresentation("delta", true), []);
+    const first = receptor.drainPresentation("gamma", true);
+    assert.equal(first.filter(r => r[1] === "prior").length, 1);
+    assert.match(first.find(r => r[1] === "prior")![3], /\["A",1\]/);
+    assert.equal(receptor.drainPresentation("gamma", true).filter(r => r[1] === "prior").length, 0);
+
+    feed(1, "/w/hot.ts");
+    feed(9, "/w/other.ts");
+    const [row] = rows();
+    assert.deepEqual([row.priorBlock, row.injected, row.verdict, row.seen, row.hits], [true, true, "measured", 10, 1]);
+  });
+
+  for (const [what, end] of [
+    ["a stop", () => receptor.setWatch(false)],
+    ["a priority switch", () => receptor.runWatchCommand({ priority: "delta" })],
+  ] as const) {
+    it(`records not delivered when ${what} comes first, and never delivers it later`, () => {
+      defaultStartWithBlock();
+      end();
+      const [row] = rows();
+      assert.deepEqual([row.priorBlock, row.injected, row.verdict], [true, false, "undecidable"]);
+      assert.match(row.reason, /prior block not delivered/);
+      assert.equal(receptor.drainPresentation("gamma", true).filter(r => r[1] === "prior").length, 0);
+    });
+  }
+
+  it("is shown in the reply and recorded as injected on an explicit start", () => {
+    writeFileSync(join(out, "experience-package.json"), JSON.stringify({
+      $schema: "experience-package-v1", ts: Date.now(), persona: null, priorBlock: [["A", 1]],
+    }));
+    rmSync(join(out, "heatmap.json"), { force: true });
+    rmSync(uptake, { force: true });
     const msg = receptor.runWatchCommand({ action: "start", priorBlock: true });
     assert.match(msg, /\["A",1\]/);
-    assert.deepEqual([lastUptake().priorBlock, lastUptake().injected], [true, true]);
+    assert.deepEqual([rows()[0].priorBlock, rows()[0].injected], [true, true]);
+    assert.equal(receptor.drainPresentation(receptor.getPriorityProject(), true).filter(r => r[1] === "prior").length, 0);
   });
 });
 

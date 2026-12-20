@@ -5,7 +5,9 @@
 // start, with or without priorBlock, the first PRIOR_UPTAKE_WINDOW tool
 // events are matched against the previous session's hot paths. Comparing
 // starts that carried the block with starts that did not tells whether the
-// block moves the agent toward where the last session worked.
+// block moves the agent toward where the last session worked. A default
+// start's block waits for the next presentation (C34); its window opens
+// when the block is delivered, not at the start.
 //
 // Record-only, like adoption.ts: nothing here feeds learnedDelta. Without
 // hot paths from the previous session there is nothing to compare, and the
@@ -42,6 +44,11 @@ export interface PriorUptakeRecord {
 interface Open {
   priorBlock: boolean;
   injected: boolean;
+  /**
+   * The block waits for the next presentation (a default start, C34): no
+   * event counts until it is delivered, and the window then starts afresh.
+   */
+  pending: boolean;
   hot: Set<string>;
   seen: number;
   hits: number;
@@ -63,26 +70,42 @@ export function setPriorUptakeSink(fn: Sink): void {
  * none). Any window still open from an earlier start is closed first.
  */
 export function openPriorUptake(
-  opts: { priorBlock: boolean; injected: boolean },
+  opts: { priorBlock: boolean; injected: boolean; pending?: boolean },
   hotPaths: Array<{ path: string }> | null,
 ): void {
+  const pending = opts.pending ?? false;
   closePriorUptake("restarted");
   const hot = new Set((hotPaths ?? []).map(p => normalize(p.path)).filter(Boolean));
   if (hot.size === 0) {
     emit({
-      ts: Date.now(), priorBlock: opts.priorBlock, injected: opts.injected,
+      ts: Date.now(), priorBlock: opts.priorBlock, injected: pending ? false : opts.injected,
       verdict: "undecidable", seen: 0, hits: 0, distinctHits: 0, hotPathCount: 0,
       reason: "no hot paths from the previous session",
     });
     return;
   }
-  _open = { ...opts, hot, seen: 0, hits: 0, touched: new Set() };
+  _open = {
+    priorBlock: opts.priorBlock, injected: pending ? false : opts.injected, pending,
+    hot, seen: 0, hits: 0, touched: new Set(),
+  };
+}
+
+/**
+ * A pending Prior Block reached the agent: the window starts now, as an
+ * injected start. False when no window was waiting for one.
+ */
+export function markPriorBlockDelivered(): boolean {
+  const o = _open;
+  if (!o || !o.pending) return false;
+  o.pending = false;
+  o.injected = true;
+  return true;
 }
 
 /** Feed every event of the presented scope. */
 export function observePriorUptake(event: NormalizedEvent): void {
   const o = _open;
-  if (!o || event.action === "user_prompt") return;
+  if (!o || o.pending || event.action === "user_prompt") return;
   o.seen++;
 
   const p = event.path && event.result !== "failure" ? normalize(event.path) : "";
@@ -101,7 +124,8 @@ export function observePriorUptake(event: NormalizedEvent): void {
 /** The window cannot complete (stop, priority switch, restart). */
 export function closePriorUptake(why = "session ended"): void {
   if (!_open) return;
-  finish(_open, "undecidable", `${why} after ${_open.seen} events`);
+  const reason = _open.pending ? `prior block not delivered (${why})` : `${why} after ${_open.seen} events`;
+  finish(_open, "undecidable", reason);
   _open = null;
 }
 

@@ -31,7 +31,7 @@ import { applyLearnedDelta } from "./sense/learn.js";
 import { effectiveDelta } from "./sense/delta.js";
 import { buildPackage, savePackage, loadPackage } from "./experience/experience-package.js";
 import { observeEvent as observeAdoption, closeAdoption, clearAdoption, setDeliveryCarrier } from "./record/adoption.js";
-import { openPriorUptake, observePriorUptake, closePriorUptake, clearPriorUptake } from "./record/prior-uptake.js";
+import { openPriorUptake, observePriorUptake, closePriorUptake, clearPriorUptake, markPriorBlockDelivered } from "./record/prior-uptake.js";
 
 // ---- Watch state (process-wide) ----
 // Everything learned from events lives in per-project scopes (scope.ts).
@@ -45,6 +45,8 @@ let _priorPersona: import("./experience/persona-prior.js").ReadPriorResult | nul
 let _learnMode = false;
 let _personaMode = false;
 let _priorBlockMode = false;
+/** A default start's Prior Block, waiting for the priority project's next presentation (C34). */
+let _pendingPriorBlock: string | null = null;
 
 export interface WatchOptions {
   learn?: boolean;
@@ -95,6 +97,7 @@ export function switchPriority(projectId: string): string {
   closeAdoption("priority switched");
   clearAdoption();
   closePriorUptake("priority switched");
+  _pendingPriorBlock = null; // it was about the old priority's last session
   drainRecommendations();
   clearSubsystem();
   skipPreNeuronAlerts();
@@ -117,7 +120,14 @@ export function drainPresentation(projectId: string | undefined, carrierObserved
   const id = normalizeProjectId(projectId);
   if (id !== _scopes.priority || id === UNKNOWN_PROJECT) return [];
   setDeliveryCarrier(carrierObserved);
+  const prior: PresentationRow[] = [];
+  if (_pendingPriorBlock) {
+    prior.push(["receptor", "prior", "block", _pendingPriorBlock]);
+    _pendingPriorBlock = null;
+    markPriorBlockDelivered();
+  }
   return [
+    ...prior,
     ...drainRecommendationsDcp(),
     ...formatSubsystemDcp(),
     ...formatPreNeuronDcp(),
@@ -592,9 +602,13 @@ export function setWatch(
     }
 
     // The default start's reply goes to stderr, not to an agent (C33): the
-    // block is not shown there and the start is not recorded as injected.
+    // block waits for the priority project's next presentation instead, and
+    // the uptake window opens when it is delivered (C34).
+    _pendingPriorBlock = null;
+    const pending = !replyReachesAgent && priorBlockMsg !== "";
+    if (pending) _pendingPriorBlock = priorBlockMsg.trim();
     if (!replyReachesAgent) priorBlockMsg = "";
-    openPriorUptake({ priorBlock: wantPrior, injected: priorBlockMsg !== "" }, uptakeHotPaths);
+    openPriorUptake({ priorBlock: wantPrior, injected: priorBlockMsg !== "", pending }, uptakeHotPaths);
 
     return { watching: true, message: `Receptor watch started.${priorBlockMsg}` };
   }
@@ -610,6 +624,7 @@ export function setWatch(
     stopSessionPoints();
     closeAdoption();
     closePriorUptake();
+    _pendingPriorBlock = null;
     // Final heatmap flush of every scope before stop
     for (const scope of _scopes.list()) {
       if (scope.heatmap.totalHits > 0) flushHeatmap(scope);
