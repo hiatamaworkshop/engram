@@ -143,7 +143,7 @@ Engram works with any MCP-compatible client. Only the registration format differ
 | `engram_status` | Store health, node counts, project list |
 | `engram_watch` | Receptor control — start/stop/status with optional mode flags |
 
-The receptor watch starts by default when the MCP server launches, in plain mode with none of the flags below. Set `ENGRAM_WATCH=off` to keep it stopped until `engram_watch start`.
+The receptor watch starts by default when the MCP server launches, and again when another instance takes over the receptor after the primary exits. That default start resumes the flags and the priority project of the last explicit `engram_watch start` (saved in `receptor-output/watch-options.json`, kept across an explicit `stop`); with nothing saved it starts in plain mode with none of the flags below. A `start` with no flags saves them off. A resumed `priorBlock` is not shown, as the default start's reply goes only to the log: the Prior Block reaches the agent only in an explicit `start`'s reply. Set `ENGRAM_WATCH=off` to keep it stopped until `engram_watch start`.
 
 `engram_watch` accepts mode flags on `start`:
 

@@ -457,7 +457,8 @@ export function startReceptorHttp(onPromoted?: () => void): Promise<{ primary: b
 // receptor comes back when the primary's session closes (or when TIME_WAIT
 // outlasts the startup retries). The bind itself is the liveness test: it
 // fails with EADDRINUSE while another instance holds the port. The new primary
-// starts with its own, empty receptor state.
+// starts with its own, empty receptor state; its default start resumes the
+// last explicit start's options and priority (watch-resume.ts, C33).
 
 const _promoteMs = parseInt(process.env.ENGRAM_PROMOTE_CHECK_MS ?? "", 10);
 const PROMOTE_CHECK_MS = Number.isFinite(_promoteMs) && _promoteMs > 0 ? _promoteMs : 10_000;

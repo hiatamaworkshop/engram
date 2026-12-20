@@ -26,6 +26,7 @@ import {
 import { detectStaleness } from "../pre-neuron/staleness-detector.js";
 import { formatPreNeuronStatus, formatPreNeuronDcp, skipPreNeuronAlerts } from "../pre-neuron/index.js";
 import { stopReceptorHttp } from "./ingest/http.js";
+import { loadSavedWatch, saveWatch } from "./watch-resume.js";
 import { applyLearnedDelta } from "./sense/learn.js";
 import { effectiveDelta } from "./sense/delta.js";
 import { buildPackage, savePackage, loadPackage } from "./experience/experience-package.js";
@@ -135,11 +136,19 @@ export interface WatchCommand {
 /** engram_watch on the primary, local or forwarded from a secondary over HTTP. */
 export function runWatchCommand(cmd: WatchCommand): string {
   const parts: string[] = [];
-  if (cmd.priority) parts.push(switchPriority(cmd.priority));
+  if (cmd.priority) {
+    parts.push(switchPriority(cmd.priority));
+    saveWatch({ priority: _scopes.priority });
+  }
   if (cmd.action === "start" || cmd.action === "stop") {
     const isStart = cmd.action === "start";
     const opts = isStart ? { learn: cmd.learn, persona: cmd.persona, priorBlock: cmd.priorBlock } : undefined;
+    // A start while watching changes nothing, so it saves nothing either
+    const takesEffect = isStart && !_watching;
     parts.push(setWatch(isStart, opts).message);
+    if (takesEffect) {
+      saveWatch({ learn: !!cmd.learn, persona: !!cmd.persona, priorBlock: !!cmd.priorBlock, priority: _scopes.priority });
+    }
     return parts.join("\n");
   }
   parts.push(formatState());
@@ -491,8 +500,14 @@ export { setLastPushNodeId, getWorkTimeMs, recordEngramWeights, flushWeightSnaps
 
 // ---- Public API ----
 
-/** Toggle watch mode. Returns new state. */
-export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boolean; message: string } {
+/**
+ * Toggle watch mode. Returns new state. replyReachesAgent is false when the
+ * message goes only to a log (the default start), so a Prior Block in it
+ * would never be seen.
+ */
+export function setWatch(
+  enabled: boolean, opts?: WatchOptions, replyReachesAgent = true,
+): { watching: boolean; message: string } {
   if (enabled && !_watching) {
     _watching = true;
     _learnMode = opts?.learn ?? false;
@@ -576,6 +591,9 @@ export function setWatch(enabled: boolean, opts?: WatchOptions): { watching: boo
       }
     }
 
+    // The default start's reply goes to stderr, not to an agent (C33): the
+    // block is not shown there and the start is not recorded as injected.
+    if (!replyReachesAgent) priorBlockMsg = "";
     openPriorUptake({ priorBlock: wantPrior, injected: priorBlockMsg !== "" }, uptakeHotPaths);
 
     return { watching: true, message: `Receptor watch started.${priorBlockMsg}` };
@@ -823,6 +841,28 @@ export function ingestEvent(raw: RawHookEvent, projectId?: string): void {
     scope.lastHeatmapFlush = now;
     flushHeatmap(scope);
   }
+}
+
+/**
+ * The default start, at launch and on takeover (C33): resume the options and
+ * priority of the last explicit start, if any were saved; otherwise start
+ * plain with this instance's own project as the priority.
+ */
+export function startDefaultWatch(): string {
+  const saved = loadSavedWatch();
+  if (!saved) return setWatch(true, undefined, false).message;
+  if (saved.priority) setPriorityProject(saved.priority);
+  const opts = { learn: saved.learn, persona: saved.persona, priorBlock: saved.priorBlock };
+  const on = Object.entries(opts).filter(([, v]) => v).map(([k]) => k);
+  // priorBlock stays on, so the next stop still writes the package, but the
+  // block is not delivered: the reply is only logged
+  const msg = setWatch(true, opts, false).message;
+  return `${msg} (resumed: ${on.length ? on.join(", ") : "no options"}, priority ${_scopes.priority})`;
+}
+
+/** The options the current watch started with. */
+export function getWatchOptions(): Required<WatchOptions> {
+  return { learn: _learnMode, persona: _personaMode, priorBlock: _priorBlockMode };
 }
 
 /** Get current receptor state (for engram_watch status). */

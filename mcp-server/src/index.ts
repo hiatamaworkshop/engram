@@ -34,7 +34,7 @@ import {
 } from "./gateway-client.js";
 import { memoAdd, memoFormat, memoRecordRecall, type ToolContext, type DcpRow } from "./hot-memo.js";
 import { formatRecallDcp, formatScanDcp } from "./dcp-format.js";
-import { setWatch, registerExecutor, loadExternalServices, routeOutput, registerSink, setLastPushNodeId, recordEngramWeights, setPriorityProject, drainPresentation, runWatchCommand, type WatchCommand } from "./receptor/index.js";
+import { setWatch, startDefaultWatch, registerExecutor, loadExternalServices, routeOutput, registerSink, setLastPushNodeId, recordEngramWeights, setPriorityProject, drainPresentation, runWatchCommand, type WatchCommand } from "./receptor/index.js";
 import { startReceptorHttp, isReceptorPrimary, stopReceptorHttp, fetchPresentation, forwardWatch } from "./receptor/ingest/http.js";
 import { closeAllMcpClients } from "./receptor/dispatch/mcp-executor.js";
 
@@ -646,14 +646,15 @@ async function main() {
 
   // Start receptor HTTP listener (receives PostToolUse hook events)
   // If port is already taken, another instance owns the receptor — this one becomes secondary.
-  // Watch starts by default on the primary instance, in plain mode: learn, persona and
-  // priorBlock stay opt-in through engram_watch start. ENGRAM_WATCH=off keeps it stopped.
-  const startDefaultWatch = () => {
+  // Watch starts by default on the primary instance, at launch and on takeover. learn,
+  // persona and priorBlock stay opt-in through engram_watch start, and the default start
+  // resumes the last explicit start's options and priority (C33). ENGRAM_WATCH=off keeps it stopped.
+  const startWatchByDefault = () => {
     if (isWatchDisabled(process.env.ENGRAM_WATCH)) return;
-    setWatch(true);
-    console.error("[engram] Receptor watch started (default; set ENGRAM_WATCH=off to disable)");
+    const msg = startDefaultWatch();
+    console.error(`[engram] ${msg} (default; set ENGRAM_WATCH=off to disable)`);
   };
-  const { primary } = await startReceptorHttp(startDefaultWatch);
+  const { primary } = await startReceptorHttp(startWatchByDefault);
 
   if (!primary) {
     console.error(
@@ -740,7 +741,7 @@ async function main() {
   loadExternalServices();
 
   // Started after the executors are registered so the first fire has somewhere to go.
-  if (primary) startDefaultWatch();
+  if (primary) startWatchByDefault();
 
   // Activate project for Digestor scope
   if (ctx.defaultProjectId) {
