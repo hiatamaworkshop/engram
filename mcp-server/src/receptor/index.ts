@@ -31,7 +31,10 @@ import { applyLearnedDelta } from "./sense/learn.js";
 import { effectiveDelta } from "./sense/delta.js";
 import { buildPackage, savePackage, loadPackage } from "./experience/experience-package.js";
 import { observeEvent as observeAdoption, closeAdoption, clearAdoption, setDeliveryCarrier } from "./record/adoption.js";
-import { openPriorUptake, observePriorUptake, closePriorUptake, clearPriorUptake, markPriorBlockDelivered } from "./record/prior-uptake.js";
+import {
+  openPriorUptake, observePriorUptake, closePriorUptake, clearPriorUptake, markPriorBlockDelivered,
+  priorUptakeProgress, PRIOR_UPTAKE_WINDOW,
+} from "./record/prior-uptake.js";
 
 // ---- Watch state (process-wide) ----
 // Everything learned from events lives in per-project scopes (scope.ts).
@@ -47,6 +50,8 @@ let _personaMode = false;
 let _priorBlockMode = false;
 /** A default start's Prior Block, waiting for the priority project's next presentation (C34). */
 let _pendingPriorBlock: string | null = null;
+/** Where this watch's Prior Block went, for status; null when priorBlock is off. */
+let _priorBlockFate: { kind: "none" | "reply" | "pending" | "delivered" | "dropped"; at: number; why?: string } | null = null;
 
 export interface WatchOptions {
   learn?: boolean;
@@ -97,7 +102,7 @@ export function switchPriority(projectId: string): string {
   closeAdoption("priority switched");
   clearAdoption();
   closePriorUptake("priority switched");
-  _pendingPriorBlock = null; // it was about the old priority's last session
+  dropPendingPriorBlock("priority switched"); // it was about the old priority's last session
   drainRecommendations();
   clearSubsystem();
   skipPreNeuronAlerts();
@@ -124,6 +129,7 @@ export function drainPresentation(projectId: string | undefined, carrierObserved
   if (_pendingPriorBlock) {
     prior.push(["receptor", "prior", "block", _pendingPriorBlock]);
     _pendingPriorBlock = null;
+    _priorBlockFate = { kind: "delivered", at: Date.now() };
     markPriorBlockDelivered();
   }
   return [
@@ -607,6 +613,8 @@ export function setWatch(
     _pendingPriorBlock = null;
     const pending = !replyReachesAgent && priorBlockMsg !== "";
     if (pending) _pendingPriorBlock = priorBlockMsg.trim();
+    _priorBlockFate = !wantPrior ? null
+      : { kind: priorBlockMsg === "" ? "none" : pending ? "pending" : "reply", at: Date.now() };
     if (!replyReachesAgent) priorBlockMsg = "";
     openPriorUptake({ priorBlock: wantPrior, injected: priorBlockMsg !== "", pending }, uptakeHotPaths);
 
@@ -624,7 +632,7 @@ export function setWatch(
     stopSessionPoints();
     closeAdoption();
     closePriorUptake();
-    _pendingPriorBlock = null;
+    dropPendingPriorBlock("stopped");
     // Final heatmap flush of every scope before stop
     for (const scope of _scopes.list()) {
       if (scope.heatmap.totalHits > 0) flushHeatmap(scope);
@@ -880,6 +888,28 @@ export function getWatchOptions(): Required<WatchOptions> {
   return { learn: _learnMode, persona: _personaMode, priorBlock: _priorBlockMode };
 }
 
+/** A pending Prior Block will not be delivered any more. */
+function dropPendingPriorBlock(why: string): void {
+  if (_pendingPriorBlock) _priorBlockFate = { kind: "dropped", at: Date.now(), why };
+  _pendingPriorBlock = null;
+}
+
+/** One status line on this watch's Prior Block and its uptake window, or "" when priorBlock is off. */
+export function formatPriorBlockFate(): string {
+  const f = _priorBlockFate;
+  if (!f) return "";
+  const at = new Date(f.at).toLocaleTimeString("ja-JP", { hour12: false });
+  const progress = priorUptakeProgress();
+  const uptake = progress && !progress.pending ? ` · uptake ${progress.seen}/${PRIOR_UPTAKE_WINDOW}` : "";
+  switch (f.kind) {
+    case "none": return "Prior Block: none (nothing from the previous session)";
+    case "reply": return `Prior Block: in the start reply ${at}${uptake}`;
+    case "pending": return `Prior Block: pending — goes in ${_scopes.priority}'s next engram response`;
+    case "delivered": return `Prior Block: delivered ${at} in an engram response${uptake}`;
+    case "dropped": return `Prior Block: dropped ${at} before delivery (${f.why})`;
+  }
+}
+
 /** Get current receptor state (for engram_watch status). */
 /** Watch state, with the emotion and signals of the priority scope. eventCount spans all scopes. */
 export function getState(): ReceptorState {
@@ -1098,11 +1128,13 @@ export function formatState(): string {
     lines.push(tree);
   }
 
-  // ---- Prior persona ----
+  // ---- Prior persona and Prior Block ----
+  const priorBlockLine = formatPriorBlockFate();
+  if (_priorResult?.applied || priorBlockLine) lines.push("");
   if (_priorResult?.applied) {
-    lines.push("");
     lines.push(`Prior: ${_priorResult.dominantAxis}/${_priorResult.dominantState} (${_priorResult.snapshotCount} snaps)`);
   }
+  if (priorBlockLine) lines.push(priorBlockLine);
 
   // ---- Shadow Index / Pre-neuron ----
   const shadowStatus = heatmap.shadowIndexStatus();

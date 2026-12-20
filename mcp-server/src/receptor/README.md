@@ -23,7 +23,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 ### 状態と中継（直下）
 | ファイル | 役割 |
 |---|---|
-| `index.ts` | 入口。watch の状態と優先プロジェクトを持ち、イベントをそのプロジェクトのスコープへ渡して各層へ中継する。提示（hotmemo・notify）と体験の層（session point・persona・adoption・labels・pre-neuron）は優先スコープからだけ入れる。外から使う API のほとんどはここから出る（1130 行） |
+| `index.ts` | 入口。watch の状態と優先プロジェクトを持ち、イベントをそのプロジェクトのスコープへ渡して各層へ中継する。提示（hotmemo・notify）と体験の層（session point・persona・adoption・labels・pre-neuron）は優先スコープからだけ入れる。外から使う API のほとんどはここから出る（1162 行） |
 | `scope.ts` | プロジェクトごとのスコープ（C2）。heatmap・commander・ambient・meta・accumulator・hold・passive の不応期・normalizer と action-logger の直前状態を 1 つずつ持つ。`ScopeTable` が作成・30 分の無通信での破棄・上限 8 の LRU を受け持ち、優先スコープは捨てない |
 | `types.ts` | receptor の共有型。engram 本体（`../types.ts`）はここを import しない |
 | `data-dir.ts` | 実行時の出力先 `receptor-output/` を決める唯一の場所。`ENGRAM_DATA_DIR` で上書きできる |

@@ -133,6 +133,23 @@ describe("Prior Block on the default start (C34)", () => {
     });
   }
 
+  it("shows in status whether it waits, was delivered, or was dropped", () => {
+    defaultStartWithBlock();
+    assert.match(receptor.formatPriorBlockFate(), /^Prior Block: pending — goes in gamma's next engram response$/);
+    assert.match(receptor.formatState(), /Prior Block: pending/);
+    receptor.drainPresentation("gamma", true);
+    feed(3, "/w/other.ts");
+    assert.match(receptor.formatPriorBlockFate(), /^Prior Block: delivered \S+ in an engram response · uptake 3\/10$/);
+
+    defaultStartWithBlock();
+    receptor.runWatchCommand({ priority: "delta" });
+    assert.match(receptor.formatPriorBlockFate(), /^Prior Block: dropped \S+ before delivery \(priority switched\)$/);
+
+    receptor.setWatch(false);
+    receptor.runWatchCommand({ action: "start" });
+    assert.equal(receptor.formatPriorBlockFate(), "");
+  });
+
   it("is shown in the reply and recorded as injected on an explicit start", () => {
     writeFileSync(join(out, "experience-package.json"), JSON.stringify({
       $schema: "experience-package-v1", ts: Date.now(), persona: null, priorBlock: [["A", 1]],

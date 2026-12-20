@@ -90,6 +90,11 @@ export function openPriorUptake(
   };
 }
 
+/** The open window, for status: waiting for its block, or events seen so far. */
+export function priorUptakeProgress(): { pending: boolean; seen: number } | null {
+  return _open ? { pending: _open.pending, seen: _open.seen } : null;
+}
+
 /**
  * A pending Prior Block reached the agent: the window starts now, as an
  * injected start. False when no window was waiting for one.
