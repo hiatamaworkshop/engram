@@ -135,7 +135,7 @@ describe("Prior Block on the default start (C34)", () => {
 
   it("shows in status whether it waits, was delivered, or was dropped", () => {
     defaultStartWithBlock();
-    assert.match(receptor.formatPriorBlockFate(), /^Prior Block: pending — goes in gamma's next engram response$/);
+    assert.match(receptor.formatPriorBlockFate(), /^Prior Block: pending — goes with gamma's next prompt or engram response$/);
     assert.match(receptor.formatState(), /Prior Block: pending/);
     receptor.drainPresentation("gamma", true);
     feed(3, "/w/other.ts");

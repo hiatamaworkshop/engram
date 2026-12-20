@@ -112,6 +112,8 @@ cp hooks/engram-git-commit.sh hooks/engram-session-recall.sh ~/.claude/hooks/
 }
 ```
 
+On `UserPromptSubmit` the turn hook also prints what the receptor returns when it is holding a Prior Block for the project, which adds it to the agent's context. Copy the hook scripts again after updating the repository.
+
 The first MCP server instance to bind the receptor port (3101) is the primary; it alone runs the receptor and writes a discovery file (`~/.engram/receptor.<pid>.port`). Hook scripts fan out to every discovery file in parallel. A hook deletes a discovery file only when the connection is refused (nothing listens on that port any more); a timeout leaves it in place. The primary instance checks its own file every 5 seconds and rewrites it if it is missing.
 
 Every session's hook events reach the primary. It names each event's project from the hook's `cwd` (the same rule as `projectId`: the git remote's repository name, else the folder name) and keeps a separate receptor state per project, so one project's work never moves another's signals. Only the **priority project** — by default the primary instance's own — shows signals, in the tool responses of that project's engram instances; a secondary instance fetches them from the primary, and the first instance to make an engram call takes them. Records (action log, file sink) are kept for every project under its own `projectId`.
@@ -143,7 +145,7 @@ Engram works with any MCP-compatible client. Only the registration format differ
 | `engram_status` | Store health, node counts, project list |
 | `engram_watch` | Receptor control — start/stop/status with optional mode flags |
 
-The receptor watch starts by default when the MCP server launches, and again when another instance takes over the receptor after the primary exits. That default start resumes the flags and the priority project of the last explicit `engram_watch start` (saved in `receptor-output/watch-options.json`, kept across an explicit `stop`); with nothing saved it starts in plain mode with none of the flags below. A `start` with no flags saves them off. The default start's reply goes only to the log, so a resumed `priorBlock` holds its Prior Block for the priority project's next engram tool response and delivers it there once (an explicit `start` puts it in its own reply). Set `ENGRAM_WATCH=off` to keep it stopped until `engram_watch start`.
+The receptor watch starts by default when the MCP server launches, and again when another instance takes over the receptor after the primary exits. That default start resumes the flags and the priority project of the last explicit `engram_watch start` (saved in `receptor-output/watch-options.json`, kept across an explicit `stop`); with nothing saved it starts in plain mode with none of the flags below. A `start` with no flags saves them off. The default start's reply goes only to the log, so a resumed `priorBlock` holds its Prior Block and delivers it once, with the priority project's next prompt (printed by the turn hook) or engram tool response, whichever comes first (an explicit `start` puts it in its own reply). A held block is thinned to fit the 10,000-character limit on hook output. Set `ENGRAM_WATCH=off` to keep it stopped until `engram_watch start`.
 
 `engram_watch` accepts mode flags on `start`:
 

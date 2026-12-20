@@ -778,3 +778,33 @@ const PRIOR_BLOCK_SCHEMA =
 export function formatPriorBlock(block: PriorBlock): string {
   return `${PRIOR_BLOCK_MANIFEST}\n${PRIOR_BLOCK_SCHEMA}\n${JSON.stringify(block)}`;
 }
+
+/**
+ * Thin the arc until the formatted block fits in maxChars. A dropped point's
+ * gap and emotion deltas are added to the next one, so the running values at
+ * the points that remain do not change.
+ */
+export function fitPriorBlock(block: PriorBlock, maxChars: number): PriorBlock {
+  let out = block;
+  while (formatPriorBlock(out).length > maxChars) {
+    const arc = out.flatMap((e, i) => e[0] === "A" ? [i] : []);
+    // Every second point between the first (absolute values) and the last
+    const drop = new Set(arc.slice(1, -1).filter((_, n) => n % 2 === 0));
+    if (drop.size === 0) break;
+    let carry: PriorArcPoint | null = null;
+    const next: PriorBlock = [];
+    out.forEach((e, i) => {
+      if (drop.has(i)) { carry = e as PriorArcPoint; return; }
+      if (carry && e[0] === "A") {
+        const [, t, gap, state, intensity, f, s, c, fa, fl, link] = e;
+        const [, , g0, , , f0, s0, c0, fa0, fl0] = carry;
+        next.push(["A", t, gap + g0, state, intensity, r2(f + f0), r2(s + s0), r2(c + c0), r2(fa + fa0), r2(fl + fl0), link]);
+        carry = null;
+        return;
+      }
+      next.push(e);
+    });
+    out = next;
+  }
+  return out;
+}

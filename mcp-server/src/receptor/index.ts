@@ -51,7 +51,14 @@ let _priorBlockMode = false;
 /** A default start's Prior Block, waiting for the priority project's next presentation (C34). */
 let _pendingPriorBlock: string | null = null;
 /** Where this watch's Prior Block went, for status; null when priorBlock is off. */
-let _priorBlockFate: { kind: "none" | "reply" | "pending" | "delivered" | "dropped"; at: number; why?: string } | null = null;
+let _priorBlockFate: {
+  kind: "none" | "reply" | "pending" | "delivered" | "dropped"; at: number;
+  why?: string; via?: PriorDelivery;
+} | null = null;
+/** Claude Code cuts a hook's stdout off above 10,000 characters; room is left for the marker line. */
+const PRIOR_BLOCK_HELD_MAX_CHARS = 9_500;
+/** What carried a pending Prior Block: an engram response (C34) or a user prompt's hook (C37). */
+export type PriorDelivery = "engram" | "prompt";
 
 export interface WatchOptions {
   learn?: boolean;
@@ -114,6 +121,21 @@ export function switchPriority(projectId: string): string {
 type PresentationRow = [string, string, string, string];
 
 /**
+ * Hand out a pending Prior Block, once, to a caller of the priority project
+ * that is going to show it; the uptake window opens here.
+ */
+export function takePriorBlock(projectId: string | undefined, via: PriorDelivery): string | null {
+  if (!_pendingPriorBlock || !projectId) return null;
+  const id = normalizeProjectId(projectId);
+  if (id !== _scopes.priority || id === UNKNOWN_PROJECT) return null;
+  const block = _pendingPriorBlock;
+  _pendingPriorBlock = null;
+  _priorBlockFate = { kind: "delivered", at: Date.now(), via };
+  markPriorBlockDelivered();
+  return block;
+}
+
+/**
  * Drain what the receptor shows to the agent (hotmemo layers 5–7) for one
  * engram instance. Only an instance of the priority project gets anything:
  * the first one to ask consumes it (C3 decision, 2026-12-11).
@@ -125,13 +147,8 @@ export function drainPresentation(projectId: string | undefined, carrierObserved
   const id = normalizeProjectId(projectId);
   if (id !== _scopes.priority || id === UNKNOWN_PROJECT) return [];
   setDeliveryCarrier(carrierObserved);
-  const prior: PresentationRow[] = [];
-  if (_pendingPriorBlock) {
-    prior.push(["receptor", "prior", "block", _pendingPriorBlock]);
-    _pendingPriorBlock = null;
-    _priorBlockFate = { kind: "delivered", at: Date.now() };
-    markPriorBlockDelivered();
-  }
+  const block = takePriorBlock(id, "engram");
+  const prior: PresentationRow[] = block ? [["receptor", "prior", "block", block]] : [];
   return [
     ...prior,
     ...drainRecommendationsDcp(),
@@ -260,7 +277,7 @@ import {
   loadPrior, readPriorPersona, applyPriorPersona, applyLens, validatePersonaCompat,
   loadSessionPoints, loadWeightSnapshot, summarizeSessionArc, summarizeWeights,
   loadHeatmapSnapshot, loadCommanderCounts, saveCommanderCounts,
-  buildPriorBlock, formatPriorBlock,
+  buildPriorBlock, formatPriorBlock, fitPriorBlock,
   type PriorResult, type SwapResult, type CompatResult,
 } from "./experience/persona-prior.js";
 import {
@@ -588,11 +605,14 @@ export function setWatch(
     // Build Prior Block (AI Native Format) for agent consumption
     // Only if priorBlock mode is enabled
     let priorBlockMsg = "";
+    // A block held for later may go out through the prompt hook, so it has to fit there
+    const format = (block: Parameters<typeof formatPriorBlock>[0]) =>
+      formatPriorBlock(replyReachesAgent ? block : fitPriorBlock(block, PRIOR_BLOCK_HELD_MAX_CHARS));
     if (wantPrior && pkg) {
       if (pkg.priorBlock && pkg.priorBlock.length > 0) {
         const arcCount = pkg.priorBlock.filter(e => Array.isArray(e) && e[0] === "A").length;
         // Cast: Package stores PriorBlock as unknown[][] for serialization; formatPriorBlock expects the internal type
-        priorBlockMsg = `\n${formatPriorBlock(pkg.priorBlock as Parameters<typeof formatPriorBlock>[0])}`;
+        priorBlockMsg = `\n${format(pkg.priorBlock as Parameters<typeof formatPriorBlock>[0])}`;
         console.error(`[experience-package] prior block loaded: ${arcCount} arc points`);
       }
     } else if (wantPrior && priorPoints) {
@@ -602,14 +622,14 @@ export function setWatch(
       });
       if (block) {
         const arcCount = block.filter(e => Array.isArray(e) && e[0] === "A").length;
-        priorBlockMsg = `\n${formatPriorBlock(block)}`;
+        priorBlockMsg = `\n${format(block)}`;
         console.error(`[persona-prior] prior block: ${arcCount} arc points`);
       }
     }
 
     // The default start's reply goes to stderr, not to an agent (C33): the
-    // block waits for the priority project's next presentation instead, and
-    // the uptake window opens when it is delivered (C34).
+    // block waits for the priority project's next prompt (C37) or presentation
+    // (C34), and the uptake window opens when it is delivered.
     _pendingPriorBlock = null;
     const pending = !replyReachesAgent && priorBlockMsg !== "";
     if (pending) _pendingPriorBlock = priorBlockMsg.trim();
@@ -904,8 +924,8 @@ export function formatPriorBlockFate(): string {
   switch (f.kind) {
     case "none": return "Prior Block: none (nothing from the previous session)";
     case "reply": return `Prior Block: in the start reply ${at}${uptake}`;
-    case "pending": return `Prior Block: pending — goes in ${_scopes.priority}'s next engram response`;
-    case "delivered": return `Prior Block: delivered ${at} in an engram response${uptake}`;
+    case "pending": return `Prior Block: pending — goes with ${_scopes.priority}'s next prompt or engram response`;
+    case "delivered": return `Prior Block: delivered ${at} ${f.via === "prompt" ? "with a prompt" : "in an engram response"}${uptake}`;
     case "dropped": return `Prior Block: dropped ${at} before delivery (${f.why})`;
   }
 }

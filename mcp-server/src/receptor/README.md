@@ -23,7 +23,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 ### 状態と中継（直下）
 | ファイル | 役割 |
 |---|---|
-| `index.ts` | 入口。watch の状態と優先プロジェクトを持ち、イベントをそのプロジェクトのスコープへ渡して各層へ中継する。提示（hotmemo・notify）と体験の層（session point・persona・adoption・labels・pre-neuron）は優先スコープからだけ入れる。外から使う API のほとんどはここから出る（1162 行） |
+| `index.ts` | 入口。watch の状態と優先プロジェクトを持ち、イベントをそのプロジェクトのスコープへ渡して各層へ中継する。提示（hotmemo・notify）と体験の層（session point・persona・adoption・labels・pre-neuron）は優先スコープからだけ入れる。外から使う API のほとんどはここから出る（1182 行） |
 | `scope.ts` | プロジェクトごとのスコープ（C2）。heatmap・commander・ambient・meta・accumulator・hold・passive の不応期・normalizer と action-logger の直前状態を 1 つずつ持つ。`ScopeTable` が作成・30 分の無通信での破棄・上限 8 の LRU を受け持ち、優先スコープは捨てない |
 | `types.ts` | receptor の共有型。engram 本体（`../types.ts`）はここを import しない |
 | `data-dir.ts` | 実行時の出力先 `receptor-output/` を決める唯一の場所。`ENGRAM_DATA_DIR` で上書きできる |
@@ -32,7 +32,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 ### 観測の入口（`ingest/`）
 | ファイル | 役割 |
 |---|---|
-| `http.ts` | localhost の HTTP 受け口（`/receptor`・`/turn`・`/debug`）。ポートを取れた主インスタンスだけが portfile を書き、消えたら書き直す。従インスタンスはポートが空くまで確保を試し続け、主が終了したら引き継ぐ |
+| `http.ts` | localhost の HTTP 受け口（`/receptor`・`/turn`・`/debug`）。`/turn` は、優先プロジェクトの指示が来たときに保留中の Prior Block を応答で返す（C37）。ポートを取れた主インスタンスだけが portfile を書き、消えたら書き直す。従インスタンスはポートが空くまで確保を試し続け、主が終了したら引き継ぐ |
 | `hook-payload.ts` | hook の stdin JSON を `RawHookEvent` にする。エンジンを起こさずにテストできるよう `http.ts` から分けてある |
 | `project-tally.ts` | 届いたイベントを、hook の `cwd` から決めたプロジェクトごとに数える（C1）。`engram_watch status` に出すだけで、感情・発火・記録には使わない |
 | `normalizer.ts` | ツール名を、フレームワークに依らない `NormalizedEvent` に写す。他のモジュールは生のツール名を見ない |

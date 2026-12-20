@@ -10,12 +10,15 @@
 import { createServer, request as httpRequest, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { writeFileSync, unlinkSync, mkdirSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { ingestEvent, recordTurn, getState, getDebugSnapshot, flushWeightSnapshot, getPriorResult, drainPresentation, runWatchCommand, type WatchCommand } from "../index.js";
+import { ingestEvent, recordTurn, getState, getDebugSnapshot, flushWeightSnapshot, getPriorResult, drainPresentation, takePriorBlock, runWatchCommand, type WatchCommand } from "../index.js";
 import { getSnapshots as personaGetSnapshots } from "../experience/persona-snapshot.js";
 import { buildPriorBlock, formatPriorBlock, loadWeightSnapshot } from "../experience/persona-prior.js";
 import type { SessionPointWithGap } from "../experience/persona-prior.js";
 import { parseHookPayload } from "./hook-payload.js";
 import { countEvent } from "./project-tally.js";
+
+/** First line of a /turn reply that carries a Prior Block; engram-turn-hook.sh prints only such a reply. */
+export const PRIOR_BLOCK_MARKER = "[engram:prior-block]";
 
 const PREFERRED_PORT = parseInt(process.env.RECEPTOR_PORT ?? "3101", 10);
 const DISCOVERY_DIR = join(process.env.HOME ?? process.env.USERPROFILE ?? ".", ".engram");
@@ -270,8 +273,15 @@ function requestHandler(req: IncomingMessage, res: ServerResponse): void {
           }, projectId);
         }
 
-        res.writeHead(200);
-        res.end("ok");
+        // A pending Prior Block goes out with the priority project's prompt
+        // (C37), only to a hook that says it prints the reply: an older hook
+        // discards it, and the block would count as delivered unseen.
+        const block = type === "user" && json.accepts === "prior-block"
+          ? takePriorBlock(projectId, "prompt") : null;
+        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end(block
+          ? `${PRIOR_BLOCK_MARKER} The previous watch session's Prior Block, delivered once.\n${block}`
+          : "ok");
       } catch {
         res.writeHead(400);
         res.end("bad request");
