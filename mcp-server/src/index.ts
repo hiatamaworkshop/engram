@@ -751,19 +751,35 @@ async function main() {
   }
 
   // Cleanup on process exit
-  const cleanup = () => {
+  let stopped = false;
+  const stopReceptor = (): boolean => {
+    if (stopped) return false;
+    stopped = true;
     // Stop receptor watch — triggers persona finalize, session-point flush, weight snapshot
     // Only primary instance owns the receptor; secondary skips to avoid clobbering data.
     if (isReceptorPrimary()) setWatch(false);
     stopReceptorHttp(); // primary: release port + remove discovery file; secondary: stop takeover
     closeAllMcpClients().catch(() => {});
-    if (ctx.defaultProjectId) {
+    return true;
+  };
+  const cleanup = () => {
+    if (stopReceptor() && ctx.defaultProjectId) {
       deactivateProject(ctx, ctx.defaultProjectId).catch(() => {});
     }
   };
   process.on("SIGTERM", cleanup);
   process.on("SIGINT", cleanup);
   process.on("beforeExit", cleanup);
+
+  // An MCP client ends the server by closing stdin and kills it within a
+  // second, with no signal (C35), so the files are written here. The delay
+  // only lets a Facade push leave; the /deactivate call stays with the signals.
+  const onClientGone = () => {
+    if (!stopReceptor()) return;
+    setTimeout(() => process.exit(0), 500).unref();
+  };
+  process.stdin.once("end", onClientGone);
+  process.stdin.once("close", onClientGone);
 }
 
 main().catch((err) => {
