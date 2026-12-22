@@ -23,7 +23,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 ### 状態と中継（直下）
 | ファイル | 役割 |
 |---|---|
-| `index.ts` | 入口。watch の状態と優先プロジェクトを持ち、イベントをそのプロジェクトのスコープへ渡して各層へ中継する。提示（hotmemo・notify）と体験の層（session point・persona・adoption・labels・pre-neuron）は優先スコープからだけ入れる。外から使う API のほとんどはここから出る（1182 行） |
+| `index.ts` | 入口。watch の状態と優先プロジェクトを持ち、イベントをそのプロジェクトのスコープへ渡して各層へ中継する。提示（hotmemo・notify）と体験の層（session point・persona・adoption・labels・pre-neuron）は優先スコープからだけ入れる。外から使う API のほとんどはここから出る（1191 行） |
 | `scope.ts` | プロジェクトごとのスコープ（C2）。heatmap・commander・ambient・meta・accumulator・hold・passive の不応期・normalizer と action-logger の直前状態を 1 つずつ持つ。`ScopeTable` が作成・30 分の無通信での破棄・上限 8 の LRU を受け持ち、優先スコープは捨てない |
 | `types.ts` | receptor の共有型。engram 本体（`../types.ts`）はここを import しない |
 | `data-dir.ts` | 実行時の出力先 `receptor-output/` を決める唯一の場所。`ENGRAM_DATA_DIR` で上書きできる |
@@ -73,7 +73,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 | `future-probe.ts` | 知識を先に出す。直近 10 分の失敗があれば `failure-recall.ts` で引いた知識を先頭に、続けて最近の `action_log` の重心の近くの engram の知識と、Facade が設定されていればリモートを出す。同じノードは watch の 1 回の start から stop までに 1 回だけ。`action_log` は結果に出さない（C29） |
 | `failure-recall.ts` | ツールの失敗（エラー本文と失敗したコマンド）から、同じ問題についての engram の知識を 0 件か 1 件選ぶ。珍しい識別子の一致で候補を絞り、embedding の近さで並べる。`git-commit` のノードと `action_log` は返さない（C28）。エラー本文はスコープのメモリ（`scope.lastFailure`）にだけ持ち、記録・Sphere・Facade には出さない。並べるために、ローカルの gateway の `/embed` には送る |
 | `adoption.ts` | 出した提案を、次の K 個のツール呼び出しでエージェントが使ったかを判定し、JSONL に記録する（学習には使わない） |
-| `prior-uptake.ts` | watch の start のあと最初の K 個のツール呼び出しが、前回のセッションの hot path に当たったかを、priorBlock を付けたかどうかと合わせて JSONL に記録する（学習には使わない。C22）。既定の start の Prior Block は優先プロジェクトの次の提示で届くので、窓はそこから数える（C34） |
+| `prior-uptake.ts` | watch の start のあと最初の K 個のツール呼び出しが、前回のセッションの hot path に当たったかを、priorBlock を付けたかどうかと合わせて JSONL に記録する（学習には使わない。C22）。既定の start の Prior Block は優先プロジェクトの次の提示で届くので、窓はそこから数える（C34）。数えるのは受け取ったセッションのイベントだけ（C36）。指示の hook で届けたときは hook の `session_id`、engram の応答や start の応答で届けたときは、運んだツール呼び出し（`engram_*`、start なら `engram_watch`）の hook イベントの `session_id` で決め、そのイベント自身は数えない。決まらないまま終わった窓は undecidable で理由を残す |
 | `labels.ts` | 発火した窓を標本として残す。人が後で `label.ts` で誤差の向きを付ける |
 
 ### セッションをまたぐ体験（`experience/`）

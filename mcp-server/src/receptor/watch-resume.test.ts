@@ -97,9 +97,13 @@ describe("Prior Block on the default start (C34)", () => {
     receptor.setPriorityProject("gamma");
     return receptor.startDefaultWatch();
   }
-  const feed = (n: number, path: string) => {
-    for (let i = 0; i < n; i++) receptor.ingestEvent(parseHookPayload(read(path))!, "gamma");
+  const feed = (n: number, path: string, session?: string) => {
+    for (let i = 0; i < n; i++) receptor.ingestEvent(parseHookPayload(read(path))!, "gamma", session);
   };
+  /** The hook event of an engram tool call (the one that carried a reply). */
+  const engramCall = (tool: string, session: string) => receptor.ingestEvent(parseHookPayload({
+    hook_event_name: "PostToolUse", tool_name: `mcp__engram__${tool}`, tool_input: {}, tool_response: {},
+  })!, "gamma", session);
 
   it("is delivered once to the priority project, and the window counts from there", () => {
     const msg = defaultStartWithBlock();
@@ -113,10 +117,76 @@ describe("Prior Block on the default start (C34)", () => {
     assert.match(first.find(r => r[1] === "prior")![3], /\["A",1\]/);
     assert.equal(receptor.drainPresentation("gamma", true).filter(r => r[1] === "prior").length, 0);
 
-    feed(1, "/w/hot.ts");
-    feed(9, "/w/other.ts");
+    engramCall("engram_pull", "sess-a"); // the carrying call: names the session, is not counted
+    feed(1, "/w/hot.ts", "sess-a");
+    feed(9, "/w/other.ts", "sess-a");
     const [row] = rows();
     assert.deepEqual([row.priorBlock, row.injected, row.verdict, row.seen, row.hits], [true, true, "measured", 10, 1]);
+  });
+
+  describe("only the receiving session counts (C36)", () => {
+    it("default start: another session's events are set aside, and the carrying call is not counted", () => {
+      defaultStartWithBlock();
+      receptor.drainPresentation("gamma", true);
+      feed(5, "/w/hot.ts", "sess-b");                  // before the carrier shows: nothing counts
+      engramCall("engram_pull", "sess-a");
+      feed(4, "/w/hot.ts", "sess-b");                  // another session
+      feed(1, "/w/hot.ts", "sess-a");
+      feed(8, "/w/other.ts", "sess-a");
+      assert.deepEqual(rows(), []);                    // nine events of sess-a: the carrying call was not one of them
+      feed(1, "/w/other.ts", "sess-a");
+      const [row] = rows();
+      assert.deepEqual(
+        [row.verdict, row.seen, row.hits, row.otherSeen, row.session],
+        ["measured", 10, 1, 4, "sess-a"],
+      );
+    });
+
+    it("default start: an engram_status carrier counts from the next event", () => {
+      defaultStartWithBlock();
+      receptor.drainPresentation("gamma", false);
+      engramCall("engram_status", "sess-a");
+      feed(1, "/w/hot.ts", "sess-a");
+      feed(9, "/w/other.ts", "sess-a");
+      const [row] = rows();
+      assert.deepEqual([row.verdict, row.seen, row.hits, row.firstHitAt], ["measured", 10, 1, 1]);
+    });
+
+    it("explicit start: the reply's session is the one that called engram_watch", () => {
+      writeFileSync(join(out, "experience-package.json"), JSON.stringify({
+        $schema: "experience-package-v1", ts: Date.now(), persona: null, priorBlock: [["A", 1]],
+      }));
+      writeFileSync(join(out, "heatmap.json"), JSON.stringify({ topPaths: [{ path: "/w/hot.ts", count: 3 }] }));
+      rmSync(uptake, { force: true });
+      receptor.setPriorityProject("gamma");
+      assert.match(receptor.runWatchCommand({ action: "start", priorBlock: true }), /\["A",1\]/);
+
+      feed(3, "/w/hot.ts", "sess-b");                  // not the caller
+      engramCall("engram_watch", "sess-a");
+      feed(1, "/w/hot.ts", "sess-b");
+      feed(1, "/w/hot.ts", "sess-a");
+      feed(9, "/w/other.ts", "sess-a");
+      const [row] = rows();
+      assert.deepEqual(
+        [row.injected, row.verdict, row.seen, row.hits, row.otherSeen, row.session],
+        [true, "measured", 10, 1, 1, "sess-a"],
+      );
+    });
+
+    it("a reply to a session outside the priority project is never identified: undecidable, with the reason", () => {
+      writeFileSync(join(out, "experience-package.json"), JSON.stringify({
+        $schema: "experience-package-v1", ts: Date.now(), persona: null, priorBlock: [["A", 1]],
+      }));
+      writeFileSync(join(out, "heatmap.json"), JSON.stringify({ topPaths: [{ path: "/w/hot.ts", count: 3 }] }));
+      rmSync(uptake, { force: true });
+      receptor.setPriorityProject("gamma");
+      receptor.runWatchCommand({ action: "start", priorBlock: true });
+      feed(12, "/w/hot.ts", "sess-b");                 // gamma's session, but the caller was elsewhere
+      receptor.setWatch(false);
+      const [row] = rows();
+      assert.deepEqual([row.injected, row.verdict, row.seen, row.hits], [true, "undecidable", 0, 0]);
+      assert.match(row.reason, /recipient session not identified/);
+    });
   });
 
   for (const [what, end] of [
@@ -138,7 +208,9 @@ describe("Prior Block on the default start (C34)", () => {
     assert.match(receptor.formatPriorBlockFate(), /^Prior Block: pending — goes with gamma's next prompt or engram response$/);
     assert.match(receptor.formatState(), /Prior Block: pending/);
     receptor.drainPresentation("gamma", true);
-    feed(3, "/w/other.ts");
+    assert.match(receptor.formatPriorBlockFate(), /^Prior Block: delivered \S+ in an engram response · finding out which session received it$/);
+    engramCall("engram_pull", "sess-a");
+    feed(3, "/w/other.ts", "sess-a");
     assert.match(receptor.formatPriorBlockFate(), /^Prior Block: delivered \S+ in an engram response · uptake 3\/10$/);
 
     defaultStartWithBlock();

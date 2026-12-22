@@ -259,6 +259,7 @@ function requestHandler(req: IncomingMessage, res: ServerResponse): void {
         const type = json.type as string; // "user" or "agent"
         // Both turn hooks forward their stdin as `hook`, which carries cwd.
         const projectId = countEvent(json.hook?.cwd);
+        const session = typeof json.hook?.session_id === "string" ? json.hook.session_id : undefined;
         recordTurn(type === "user" ? "user" : "agent", projectId);
 
         // Dialogue ingestion: engram-turn-hook.sh forwards the UserPromptSubmit
@@ -270,14 +271,14 @@ function requestHandler(req: IncomingMessage, res: ServerResponse): void {
           ingestEvent({
             tool_name: "UserPromptSubmit",
             prompt_content: content,
-          }, projectId);
+          }, projectId, session);
         }
 
         // A pending Prior Block goes out with the priority project's prompt
         // (C37), only to a hook that says it prints the reply: an older hook
         // discards it, and the block would count as delivered unseen.
         const block = type === "user" && json.accepts === "prior-block"
-          ? takePriorBlock(projectId, "prompt") : null;
+          ? takePriorBlock(projectId, "prompt", session) : null;
         res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
         res.end(block
           ? `${PRIOR_BLOCK_MARKER} The previous watch session's Prior Block, delivered once.\n${block}`
@@ -304,7 +305,7 @@ function requestHandler(req: IncomingMessage, res: ServerResponse): void {
       const projectId = countEvent(json.cwd);
       const event = parseHookPayload(json);
       if (event) {
-        ingestEvent(event, projectId);
+        ingestEvent(event, projectId, typeof json.session_id === "string" ? json.session_id : undefined);
       }
       res.writeHead(200);
       res.end("ok");

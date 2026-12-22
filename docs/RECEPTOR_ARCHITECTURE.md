@@ -711,7 +711,7 @@ FireSignal[] (B neuron 出力)
 **ファイル構成**:
 | ファイル | 役割 |
 |---------|------|
-| `~/.claude/hooks/engram-turn-hook.sh` | ターン境界を `/turn` に送信。指示のときに保留中の Prior Block が返れば、出力して会話の文脈に足す（C37） |
+| `~/.claude/hooks/engram-turn-hook.sh` | ターン境界を `/turn` に送信。指示のときに保留中の Prior Block が返れば、出力して会話の文脈に足す（C37）。hook の入力の `session_id` が、その Prior Block の採否（`prior-uptake.jsonl`）を数えるセッションになる（C36） |
 | `~/.claude/settings.json` | UserPromptSubmit, Stop フック登録 |
 | `receptor/http.ts` | `/turn` エンドポイント |
 | `receptor/commander.ts` | TurnMark 蓄積 + _turnsInWindow() |

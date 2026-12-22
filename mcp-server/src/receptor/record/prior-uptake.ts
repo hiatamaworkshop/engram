@@ -9,6 +9,13 @@
 // start's block waits for the next presentation (C34); its window opens
 // when the block is delivered, not at the start.
 //
+// Only the session that received the block is counted (C36). A prompt
+// delivery names it (the hook's session_id). A delivery in an engram reply
+// does not: the receptor learns the session from the hook event of the tool
+// call that carried the block, which is not counted itself. Until then, and
+// when no such event ever comes, nothing is counted and the window ends
+// undecidable.
+//
 // Record-only, like adoption.ts: nothing here feeds learnedDelta. Without
 // hot paths from the previous session there is nothing to compare, and the
 // start is logged "undecidable".
@@ -38,7 +45,22 @@ export interface PriorUptakeRecord {
   firstHitAt?: number;
   /** Hot paths the previous session left. */
   hotPathCount: number;
+  /** The session that received the block (its first 8 characters), when it was told apart. */
+  session?: string;
+  /** Tool events of other sessions of the project, left out of the count. */
+  otherSeen?: number;
   reason?: string;
+}
+
+/** The tool call whose hook event names the session that received a block. */
+export type UptakeCarrier = "engram" | "watch";
+
+/** How a pending block reached the agent. */
+export interface Delivery {
+  /** A prompt hook delivered it and gave the session. */
+  session?: string;
+  /** An engram reply delivered it; the session comes from that tool call's hook event. */
+  carrier?: UptakeCarrier;
 }
 
 interface Open {
@@ -54,6 +76,12 @@ interface Open {
   hits: number;
   touched: Set<string>;
   firstHitAt?: number;
+  /** Only this session's events count. Unset: every event of the project counts. */
+  session?: string;
+  /** The block is out but its session is not known yet: nothing counts. */
+  resolving: boolean;
+  carrier?: UptakeCarrier;
+  otherSeen: number;
 }
 
 let _open: Open | null = null;
@@ -70,7 +98,7 @@ export function setPriorUptakeSink(fn: Sink): void {
  * none). Any window still open from an earlier start is closed first.
  */
 export function openPriorUptake(
-  opts: { priorBlock: boolean; injected: boolean; pending?: boolean },
+  opts: { priorBlock: boolean; injected: boolean; pending?: boolean; carrier?: UptakeCarrier },
   hotPaths: Array<{ path: string }> | null,
 ): void {
   const pending = opts.pending ?? false;
@@ -84,33 +112,71 @@ export function openPriorUptake(
     });
     return;
   }
+  const injected = pending ? false : opts.injected;
   _open = {
-    priorBlock: opts.priorBlock, injected: pending ? false : opts.injected, pending,
-    hot, seen: 0, hits: 0, touched: new Set(),
+    priorBlock: opts.priorBlock, injected, pending,
+    hot, seen: 0, hits: 0, touched: new Set(), otherSeen: 0,
+    // A block in a start reply went to whoever called start: find out who
+    resolving: injected && opts.carrier !== undefined, carrier: injected ? opts.carrier : undefined,
   };
 }
 
 /** The open window, for status: waiting for its block, or events seen so far. */
-export function priorUptakeProgress(): { pending: boolean; seen: number } | null {
-  return _open ? { pending: _open.pending, seen: _open.seen } : null;
+export function priorUptakeProgress(): { pending: boolean; resolving: boolean; seen: number } | null {
+  return _open ? { pending: _open.pending, resolving: _open.resolving, seen: _open.seen } : null;
 }
 
 /**
  * A pending Prior Block reached the agent: the window starts now, as an
- * injected start. False when no window was waiting for one.
+ * injected start. False when no window was waiting for one. Without a
+ * session (a prompt delivery that gave none) nobody can be told apart from
+ * the others, so the window ends undecidable at once.
  */
-export function markPriorBlockDelivered(): boolean {
+export function markPriorBlockDelivered(how: Delivery = {}): boolean {
   const o = _open;
   if (!o || !o.pending) return false;
   o.pending = false;
   o.injected = true;
+  if (how.session) {
+    o.session = how.session;
+  } else if (how.carrier) {
+    o.resolving = true;
+    o.carrier = how.carrier;
+  } else {
+    finish(o, "undecidable", "recipient session unknown");
+    _open = null;
+  }
   return true;
 }
 
-/** Feed every event of the presented scope. */
-export function observePriorUptake(event: NormalizedEvent): void {
+/**
+ * Called for every event of the presented scope before it is normalized,
+ * with the hook's tool name and session. The first call of the carrying tool
+ * after a delivery names the session that received the block. True for that
+ * event: it carried the block, so observePriorUptake leaves it out.
+ */
+export function notePriorCarrier(toolName: string, session: string | undefined): boolean {
+  const o = _open;
+  if (!o || !o.resolving || !session) return false;
+  const carries = o.carrier === "watch" ? toolName === "engram_watch" : toolName.startsWith("engram_");
+  if (!carries) return false;
+  o.session = session;
+  o.resolving = false;
+  return true;
+}
+
+/**
+ * Feed every event of the presented scope. session is the hook's session;
+ * carrier is what notePriorCarrier returned for this event.
+ */
+export function observePriorUptake(event: NormalizedEvent, session?: string, carrier = false): void {
   const o = _open;
   if (!o || o.pending || event.action === "user_prompt") return;
+  if (o.resolving || carrier) return;
+  if (o.session !== undefined && session !== o.session) {
+    o.otherSeen++;
+    return;
+  }
   o.seen++;
 
   const p = event.path && event.result !== "failure" ? normalize(event.path) : "";
@@ -129,7 +195,9 @@ export function observePriorUptake(event: NormalizedEvent): void {
 /** The window cannot complete (stop, priority switch, restart). */
 export function closePriorUptake(why = "session ended"): void {
   if (!_open) return;
-  const reason = _open.pending ? `prior block not delivered (${why})` : `${why} after ${_open.seen} events`;
+  const reason = _open.pending ? `prior block not delivered (${why})`
+    : _open.resolving ? `recipient session not identified (${why})`
+    : `${why} after ${_open.seen} events`;
   finish(_open, "undecidable", reason);
   _open = null;
 }
@@ -151,6 +219,8 @@ function finish(o: Open, verdict: PriorUptakeRecord["verdict"], reason?: string)
     distinctHits: o.touched.size,
     ...(o.firstHitAt !== undefined ? { firstHitAt: o.firstHitAt } : {}),
     hotPathCount: o.hot.size,
+    ...(o.session ? { session: o.session.slice(0, 8) } : {}),
+    ...(o.otherSeen > 0 ? { otherSeen: o.otherSeen } : {}),
     ...(reason ? { reason } : {}),
   });
 }

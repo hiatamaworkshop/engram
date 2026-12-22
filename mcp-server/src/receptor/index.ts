@@ -33,7 +33,7 @@ import { buildPackage, savePackage, loadPackage } from "./experience/experience-
 import { observeEvent as observeAdoption, closeAdoption, clearAdoption, setDeliveryCarrier } from "./record/adoption.js";
 import {
   openPriorUptake, observePriorUptake, closePriorUptake, clearPriorUptake, markPriorBlockDelivered,
-  priorUptakeProgress, PRIOR_UPTAKE_WINDOW,
+  priorUptakeProgress, notePriorCarrier, PRIOR_UPTAKE_WINDOW,
 } from "./record/prior-uptake.js";
 
 // ---- Watch state (process-wide) ----
@@ -122,16 +122,18 @@ type PresentationRow = [string, string, string, string];
 
 /**
  * Hand out a pending Prior Block, once, to a caller of the priority project
- * that is going to show it; the uptake window opens here.
+ * that is going to show it; the uptake window opens here. A prompt delivery
+ * passes the hook's session, which is the only one the window will count (C36);
+ * an engram delivery learns it from the carrying call's hook event.
  */
-export function takePriorBlock(projectId: string | undefined, via: PriorDelivery): string | null {
+export function takePriorBlock(projectId: string | undefined, via: PriorDelivery, session?: string): string | null {
   if (!_pendingPriorBlock || !projectId) return null;
   const id = normalizeProjectId(projectId);
   if (id !== _scopes.priority || id === UNKNOWN_PROJECT) return null;
   const block = _pendingPriorBlock;
   _pendingPriorBlock = null;
   _priorBlockFate = { kind: "delivered", at: Date.now(), via };
-  markPriorBlockDelivered();
+  markPriorBlockDelivered(via === "prompt" ? { session } : { carrier: "engram" });
   return block;
 }
 
@@ -636,7 +638,8 @@ export function setWatch(
     _priorBlockFate = !wantPrior ? null
       : { kind: priorBlockMsg === "" ? "none" : pending ? "pending" : "reply", at: Date.now() };
     if (!replyReachesAgent) priorBlockMsg = "";
-    openPriorUptake({ priorBlock: wantPrior, injected: priorBlockMsg !== "", pending }, uptakeHotPaths);
+    // A block in this reply went to whoever called start: its hook event names them (C36)
+    openPriorUptake({ priorBlock: wantPrior, injected: priorBlockMsg !== "", pending, carrier: "watch" }, uptakeHotPaths);
 
     return { watching: true, message: `Receptor watch started.${priorBlockMsg}` };
   }
@@ -748,7 +751,7 @@ export function setWatch(
  * Ingest a raw hook event into the scope of its project (the priority
  * project when not given). Called from the hook HTTP listener or internally.
  */
-export function ingestEvent(raw: RawHookEvent, projectId?: string): void {
+export function ingestEvent(raw: RawHookEvent, projectId?: string, sessionId?: string): void {
   if (!_watching) return;
 
   const scope = _scopes.touch(projectId ?? _scopes.priority);
@@ -762,6 +765,10 @@ export function ingestEvent(raw: RawHookEvent, projectId?: string): void {
   if (present && raw.tool_name === "UserPromptSubmit" && raw.prompt_content) {
     recordDirectives(matchDirectives(raw.prompt_content));
   }
+
+  // The tool call that carried a Prior Block names its recipient (C36). Some
+  // carriers (engram_status, engram_watch) are not events, so ask before normalize.
+  const carriedPrior = present && notePriorCarrier(raw.tool_name, sessionId);
 
   const event = normalize(raw, scope.normalizer);
   if (!event) return;
@@ -793,7 +800,7 @@ export function ingestEvent(raw: RawHookEvent, projectId?: string): void {
   commander.record(event);
   if (present) {
     observeAdoption(event, commander.shortSnapshot().pattern);
-    observePriorUptake(event);
+    observePriorUptake(event, sessionId, carriedPrior);
     recordForLabel(event);
   }
 
@@ -920,7 +927,9 @@ export function formatPriorBlockFate(): string {
   if (!f) return "";
   const at = new Date(f.at).toLocaleTimeString("ja-JP", { hour12: false });
   const progress = priorUptakeProgress();
-  const uptake = progress && !progress.pending ? ` · uptake ${progress.seen}/${PRIOR_UPTAKE_WINDOW}` : "";
+  const uptake = !progress || progress.pending ? ""
+    : progress.resolving ? " · finding out which session received it"
+    : ` · uptake ${progress.seen}/${PRIOR_UPTAKE_WINDOW}`;
   switch (f.kind) {
     case "none": return "Prior Block: none (nothing from the previous session)";
     case "reply": return `Prior Block: in the start reply ${at}${uptake}`;

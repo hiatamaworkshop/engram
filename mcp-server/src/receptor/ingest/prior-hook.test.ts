@@ -32,7 +32,7 @@ const { parseHookPayload } = await import("./hook-payload.js");
 const bashOk = spawnSync("bash", ["-c", "command -v curl"], { encoding: "utf-8" }).status === 0;
 
 /** Run the turn hook with the test HOME. Async so the in-process server can answer. */
-function turnHook(type: "user" | "agent", cwd: string, hookHome = home): Promise<{ code: number | null; stdout: string }> {
+function turnHook(type: "user" | "agent", cwd: string, hookHome = home, session: string | null = "sess-a"): Promise<{ code: number | null; stdout: string }> {
   return new Promise((done) => {
     const child = spawn("bash", [join(hooksDir, "engram-turn-hook.sh")], {
       env: { ...process.env, HOME: hookHome, ENGRAM_TURN_TYPE: type },
@@ -43,8 +43,8 @@ function turnHook(type: "user" | "agent", cwd: string, hookHome = home): Promise
     child.stdout.on("data", (c: string) => { stdout += c; });
     child.on("close", (code) => done({ code, stdout }));
     child.stdin.end(JSON.stringify(type === "user"
-      ? { hook_event_name: "UserPromptSubmit", prompt: "go", cwd }
-      : { hook_event_name: "Stop", cwd }));
+      ? { hook_event_name: "UserPromptSubmit", prompt: "go", cwd, session_id: session ?? undefined }
+      : { hook_event_name: "Stop", cwd, session_id: session ?? undefined }));
   });
 }
 
@@ -66,11 +66,11 @@ function defaultStartWithBlock(): void {
   receptor.startDefaultWatch();
 }
 
-const feed = (n: number, path: string) => {
+const feed = (n: number, path: string, session?: string) => {
   for (let i = 0; i < n; i++) {
     receptor.ingestEvent(parseHookPayload({
       hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: path }, tool_response: {},
-    })!, "gamma");
+    })!, "gamma", session);
   }
 };
 
@@ -100,10 +100,21 @@ describe("the turn hook delivers a pending Prior Block", { skip: !bashOk && "bas
     assert.equal((await turnHook("user", "/work/gamma")).stdout, "");
     assert.equal(receptor.drainPresentation("gamma", true).filter((r) => r[1] === "prior").length, 0);
 
-    feed(1, "/w/hot.ts");
-    feed(9, "/w/other.ts");
+    feed(4, "/w/hot.ts", "sess-b");  // another session of the project: not counted
+    feed(1, "/w/hot.ts", "sess-a");
+    feed(9, "/w/other.ts", "sess-a");
     const [row] = rows();
     assert.deepEqual([row.priorBlock, row.injected, row.verdict, row.seen, row.hits], [true, true, "measured", 10, 1]);
+    assert.deepEqual([row.otherSeen, row.session], [4, "sess-a"]);
+  });
+
+  it("ends the window undecidable when the hook gives no session", async () => {
+    const run = await turnHook("user", "/work/gamma", home, null);
+    assert.ok(run.stdout.startsWith(http.PRIOR_BLOCK_MARKER), run.stdout);
+    feed(10, "/w/hot.ts", "sess-a");
+    const [row] = rows();
+    assert.deepEqual([row.injected, row.verdict, row.seen], [true, "undecidable", 0]);
+    assert.match(row.reason, /recipient session unknown/);
   });
 
   it("thins a long arc to fit the hook's limit, keeping the running values", async () => {
