@@ -116,7 +116,7 @@ On `UserPromptSubmit` the turn hook also prints what the receptor returns when i
 
 The first MCP server instance to bind the receptor port (3101) is the primary; it alone runs the receptor and writes a discovery file (`~/.engram/receptor.<pid>.port`). Hook scripts fan out to every discovery file in parallel. A hook deletes a discovery file only when the connection is refused (nothing listens on that port any more); a timeout leaves it in place. The primary instance checks its own file every 5 seconds and rewrites it if it is missing.
 
-Every session's hook events reach the primary. It names each event's project from the hook's `cwd` (the same rule as `projectId`: the git remote's repository name, else the folder name) and keeps a separate receptor state per project, so one project's work never moves another's signals. Only the **priority project** — by default the primary instance's own — shows signals, in the tool responses of that project's engram instances; a secondary instance fetches them from the primary, and the first instance to make an engram call takes them. Records (action log, file sink) are kept for every project under its own `projectId`.
+Every session's hook events reach the primary. It names each event's project from the hook's `cwd` (the same rule as `projectId`: the git remote's repository name, else the folder name) and keeps a separate receptor state per project, so one project's work never moves another's signals. Only the **priority project** — by default the primary instance's own; it moves to the project you prompt next once it has been idle for 30 minutes — shows signals, in the tool responses of that project's engram instances; a secondary instance fetches them from the primary, and the first instance to make an engram call takes them. Records (action log, file sink) are kept for every project under its own `projectId`.
 
 ### 4. Add CLAUDE.md instructions
 
@@ -152,7 +152,7 @@ The receptor watch starts by default when the MCP server launches, and again whe
 | Flag | Effect |
 |------|--------|
 | `persona` | Load prior session's Persona for cold-start calibration; export on stop |
-| `priorBlock` | Inject prior session's experience arc into start response |
+| `priorBlock` | Deliver the prior session's experience arc once (see Prior Block below) |
 | `learn` | Auto-calibrate receptor sensitivity from session fire patterns |
 
 `engram_watch` with `priority: "<projectId>"` (or `"here"` for the calling session's project) switches which project's signals are shown. On a secondary instance `engram_watch` is forwarded to the primary, so it works from any session. When the priority project has had no events for 30 minutes (`ENGRAM_RECEPTOR_SCOPE_IDLE_MS`), the next prompt from another project moves the priority there. `status` lists the per-project scopes, marks the priority with `*`, and counts the events received per project.
@@ -167,7 +167,7 @@ Natural language push (legacy):
   → accepted with warning: "DCP format recommended"
 
 DCP-native push (recommended):
-  { native: ["replace","auth",{"from":"jwt","to":"session"}], schema: "action:v1",
+  { native: ["replace","auth","jwt→session migration",0.9], schema: "knowledge:v1",
     index: "auth jwt→session", tags: [...] }
   → stored as-is. AI consumers receive native directly. Humans get decoded on request.
 ```
@@ -184,58 +184,56 @@ Behavior signal pipeline that observes agent activity in real-time via Claude Co
 Hook events → [A] Flow Gate → [B] Activity Metrics → [C] State Classifier → Signals → Actions
 ```
 
-- **Flow Gate**: Detects flow state. When active, suppresses all signals to avoid interrupting productive work.
+- **Flow Gate**: Detects flow state. When active, suppresses all signals to avoid interrupting productive work. It does not apply while the agent is stuck or looping on failures — a run of failures is not flow.
 - **Activity Metrics**: Tracks agent cognitive load from tool usage patterns — frustration, seeking (curiosity/desperation), confidence, fatigue, flow. Five-axis emotion vector, all computed without LLM inference. Emits signals when metrics exceed adaptive thresholds.
 - **State Classifier**: Infers agent state (`exploring` / `deep_work` / `stuck` / `idle`) and adjusts metric thresholds based on context.
 
-Emitted signals trigger actions defined in `receptor-rules.json`. Actions are either `auto` (executed immediately — e.g., proactive knowledge recall) or `notify` (surfaced via Hot Memo as suggestions).
+Emitted signals trigger actions defined in `receptor-rules.json`. Actions are `auto` (executed immediately — e.g., proactive knowledge recall), `notify` (surfaced via Hot Memo as suggestions), or `background` (fire-and-forget side effects).
 
 ### Future Probe — Predictive Knowledge Supply
 
-The receptor doesn't just observe — it predicts. The Future Probe searches for relevant knowledge near the agent's current behavioral position, with trigger-scaled radius and multi-layer post-filtering.
+The receptor doesn't just observe — it looks ahead. When frustration or seeking spikes while the agent is exploring or stuck, the Future Probe searches for relevant knowledge in the background. It first recalls knowledge about the latest tool failure, then searches near the agent's current behavioral position.
 
 ```
+Failure recall (a tool failed within the last 10 minutes)
+  │   candidates must share rare identifiers with the error text;
+  │   embedding similarity orders them → 0 or 1 node
+  │
+Centroid search
+  │
 action_log entries (recent tool embeddings, newest-first)
-  │
   ▼ Split into two windows (adaptive size by emotion intensity)
-  │
 centroid_new ─── centroid_old
-  │                   │
-  └──── Δv = new - old (movement direction — for post-filter, NOT extrapolation)
-  │
+  └──── Δv = new - old (movement direction — for ranking, NOT extrapolation)
   ▼ Search at centroid_new (current position, no linear extrapolation)
   │   triggerStrength = emotionNorm × 0.6 + entropy × 0.4
-  │   → dynamic score_threshold: 0.5 (calm) → 0.3 (max intensity)
-  │
-  ▼ Post-filter (3 layers):
-  │   1. Delta alignment — candidates moving in same direction get bonus
-  │   2. Emotion proximity — cosine similarity of emotion vectors
-  │   3. Tag heuristics — gotcha/error-resolved boosted under frustration
-  │
-  → Knowledge relevant to where the agent *is*, filtered by where it's *heading*
+  │   → score threshold: 0.45 (calm) → 0.55 (max intensity)
+  ▼ Adjust each score by at most ±0.1
+  │     delta alignment · emotion proximity · tag heuristics
+  → up to 5 results, only 1 under high frustration
 ```
 
-No linear extrapolation in embedding space — non-linearity makes projected positions unreliable. Instead, search at the current centroid and let delta direction + emotion state filter the results. All computation is pure math: cosine similarity, L2 norms, EMA thresholds. Zero LLM inference.
+A stronger trigger searches narrower, because a frustrated agent is the easiest to mislead with a loosely related hit. Each node is shown at most once per watch session. The error text is kept in memory and sent only to the local gateway's `/embed`; it is never written to a file or sent to Sphere. All of this is rules and vector math. Zero LLM inference.
 
 ### Shadow Index — Blind Spot Detection
 
-Pre-neuron monitor that tracks which knowledge areas the agent hasn't revisited. Multi-index HeatNodes with staleness detection surface "you haven't looked at X in a while" alerts via Hot Memo. See [SHADOW_INDEX_DESIGN.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/SHADOW_INDEX_DESIGN.md).
+Pre-neuron monitor for stale files. When the agent reads or edits a file that is much older than its neighbours — a sibling, a cousin, or a file of the same name elsewhere — a short alert surfaces via Hot Memo: something newer exists that it may not have seen. See [SHADOW_INDEX_DESIGN.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/SHADOW_INDEX_DESIGN.md).
 
 ### Persona System — Perceptual Lens Distillation
 
-Successful sessions export a Persona: a statistical fingerprint of emotion baselines, field adjustments, and pattern distributions. On next session start, the receptor loads the prior persona to calibrate from — no cold start. Personas are model-aware (`origin.model`) and profile-versioned (`origin.profileHash`).
+Opt-in (`persona: true`). Successful sessions export a Persona: a statistical fingerprint of emotion baselines, field adjustments, and pattern distributions. On next session start, the receptor loads the prior persona and starts from its baseline and field adjustments — no cold start. Personas are model-aware (`origin.model`) and profile-versioned (`origin.profileHash`).
 
 ### Prior Block — Experience Arc Injection
 
-On session start, the Prior Block injects the previous session's behavioral arc: emotion trajectory, hot paths, method rankings, and learned deltas. The agent starts with context about where it left off — not just calibration (Persona), but narrative continuity. Combined with Persona as an Experience Package. See [PERSONA_LOADING_SYSTEM.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/PERSONA_LOADING_SYSTEM.md).
+Opt-in (`priorBlock: true`). The Prior Block carries the previous session's behavioral arc — emotion trajectory, state transitions, hot paths, method rankings — and delivers it once, early in the next session: in the reply to an explicit `engram_watch start`, or, after a default start, with the priority project's next prompt or engram tool response. The agent starts with context about where it left off — not just calibration (Persona), but narrative continuity. Persona and Prior Block are saved together as an Experience Package. See [PERSONA_LOADING_SYSTEM.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/PERSONA_LOADING_SYSTEM.md).
 
 ### Learn Mode — Adaptive Sensitivity Tuning
 
-Opt-in mode (`engram_watch start` with `learn: true`) that records which receptor signals actually fire during a session and adjusts thresholds accordingly. Frequency-based calibration — signals that fire too often get dampened, signals that never fire get sensitized. Export as `learnedDelta` in the Persona.
+Opt-in mode (`engram_watch start` with `learn: true`) that counts which receptor signals fire during a session and adjusts the sensitivity of their interpretation when the watch stops. Frequency-based calibration against this environment's own history — an axis firing more often than usual is dampened, one firing less often is sensitized. Stored as `learnedDelta`; sessions under 5 minutes are ignored.
 
 ### Sphere Shaping — Data Export Pipeline
 
-Experience capsules (behavioral patterns + emotion averages + linked knowledge) are exported to the [Sphere](https://github.com/hiatamaworkshop) federation pipeline. Individual experience, metabolically filtered, becomes collective intelligence. See [SPHERE_FEDERATION.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/SPHERE_FEDERATION.md).
+Optional, and off by default. When a Sphere Facade is configured, anonymized experience capsules (behavioral patterns + emotion averages + linked knowledge) are exported to the [Sphere](https://github.com/hiatamaworkshop) federation pipeline. Without one, they stay in a local file. See [SPHERE_FEDERATION.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/SPHERE_FEDERATION.md).
 
 ## Node Lifecycle
 
@@ -269,8 +267,8 @@ The Digestor adapts to project activity. Node density (nodes/hour) derived from 
 
 | Density | Decay | Behavior |
 |---------|-------|----------|
-| < 1 node/h | 0.5× base | Protect sparse knowledge |
-| ~3 nodes/h | 1.0× base | Baseline |
+| < 1 node/h | 0.5–1.0× base | Protect sparse knowledge |
+| 1–10 nodes/h | 1.0–2.0× base | Middle range |
 | > 10 nodes/h | 2.0–3.0× base | Cull information flood |
 
 Inactive projects hibernate (TTL frozen). Expired/demoted nodes are emitted to a sink for visibility. See [METABOLISM_EVOLUTION.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/METABOLISM_EVOLUTION.md).
@@ -289,7 +287,8 @@ Inactive projects hibernate (TTL frozen). Expired/demoted nodes are emitted to a
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant connection for the receptor (the gateway has its own, below) |
 | `ENGRAM_MODEL` | `"unknown"` | Model identifier for persona origin tracking |
 | `ENGRAM_DATA_DIR` | MCP server root | Data directory for personas, session points, learn data |
-| `ENGRAM_FACADE_URL` | unset | Sphere Facade URL for experience export; overrides `facadeUrl` in `project-meta.json` |
+| `ENGRAM_FACADE_URL` | unset | Sphere Facade URL for experience export and future-probe lookup (both off while unset); overrides `facadeUrl` in `project-meta.json` |
+| `ENGRAM_RECEPTOR_SCOPE_IDLE_MS` | `1800000` | Idle time after which a project's receptor state is dropped, and the priority may move |
 
 The gateway container reads its own variables; defaults come from `gateway/gateway.config.json`:
 
@@ -348,7 +347,7 @@ If it reaches `fixed` status through natural use, it persists — but even fixed
 Forgetting is the feature. Other tools accumulate everything forever. Engram lets unused knowledge die. And beyond memory, engram observes behavior, predicts needs, and shapes experience into reusable knowledge — other memory servers are just key-value stores with extra steps.
 
 **What is Sphere federation?**
-Sphere is a global knowledge ecosystem. Engram's metabolically-filtered, anonymized behavioral data can feed into Sphere, where it becomes collective intelligence accessible to all agents. See [SPHERE_FEDERATION.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/SPHERE_FEDERATION.md).
+Optional, and off by default. Sphere is a shared knowledge space that agents dive into. When `ENGRAM_FACADE_URL` (or `facadeUrl` in `project-meta.json`) points to a Sphere Facade, engram sends anonymized experience to Sphere, and future probe searches Sphere as well as local knowledge. Without it, everything stays on your machine. How engram, Sphere and Cairn relate: [Ecosystem](https://engram-docs-8tj.pages.dev/engram/ecosystem). See [SPHERE_FEDERATION.md](https://github.com/hiatamaworkshop/engram/blob/main/docs/SPHERE_FEDERATION.md).
 
 ## License
 
