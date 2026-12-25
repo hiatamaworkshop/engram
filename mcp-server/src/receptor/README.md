@@ -27,7 +27,7 @@ hook (engram-receptor-hook.sh / engram-turn-hook.sh)
 | `scope.ts` | プロジェクトごとのスコープ（C2）。heatmap・commander・ambient・meta・accumulator・hold・passive の不応期・normalizer と action-logger の直前状態を 1 つずつ持つ。`ScopeTable` が作成・30 分の無通信での破棄・上限 8 の LRU を受け持ち、優先スコープは捨てない |
 | `types.ts` | receptor の共有型。engram 本体（`../types.ts`）はここを import しない |
 | `data-dir.ts` | 実行時の出力先 `receptor-output/` を決める唯一の場所。`ENGRAM_DATA_DIR` で上書きできる |
-| `watch-resume.ts` | 明示の `engram_watch start` のオプション（learn・persona・priorBlock）と、明示に選んだ優先プロジェクトを `watch-options.json` に残す。主インスタンスの起動時と引き継ぎ時の既定の start（`index.ts` の `startDefaultWatch`）が読んで戻す。明示の stop では消さない（C33） |
+| `watch-resume.ts` | 明示の `engram_watch start` のオプション（learn・persona・priorBlock）と、明示に選んだ優先プロジェクトを `watch-options.json` に残す。主インスタンスの起動時と引き継ぎ時の既定の start（`index.ts` の `startDefaultWatch`）が読んで戻す。明示の stop では消さない（C33）。優先プロジェクトが最後に動いた時刻も残し、30 分動いていなければ次の指示のプロジェクトへ移す判定（`index.ts` の `followPrompt`、C40）に使う |
 
 ### 観測の入口（`ingest/`）
 | ファイル | 役割 |

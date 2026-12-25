@@ -537,7 +537,7 @@ server.tool(
 
 server.tool(
   "engram_watch",
-  "Start, stop or inspect the receptor, which reads the Claude Code hook events (tool calls, failures, turns) of every session on this machine, keeps them apart by project, and turns the priority project's events into behavior signals that appear in later engram tool responses of that project's sessions. start begins monitoring (learn, persona and priorBlock apply only to start); stop ends it and returns a session summary; status, or no action, shows the current state. priority chooses which project's signals are shown. One engram instance owns the receptor; on the others this tool is forwarded to it.",
+  "Start, stop or inspect the receptor, which reads the Claude Code hook events (tool calls, failures, turns) of every session on this machine, keeps them apart by project, and turns the priority project's events into behavior signals that appear in later engram tool responses of that project's sessions. start begins monitoring (learn, persona and priorBlock apply only to start); stop ends it and returns a session summary; status, or no action, shows the current state. priority chooses which project's signals are shown; once that project has been idle for 30 minutes, the next prompt from another project moves the priority there. One engram instance owns the receptor; on the others this tool is forwarded to it.",
   {
     action: z.enum(["start", "stop", "status"]).optional()
       .describe("start=begin monitoring, stop=end+summary, omit or status=show current state"),

@@ -10,6 +10,8 @@
 // priority switch writes the priority. The default start reads them back.
 // An explicit stop leaves the file: a later default start resumes with the
 // last options. A start without options writes them off again.
+// The saved priority carries when its project was last active, so a new
+// primary can tell a priority in use from one left behind (C40).
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -21,6 +23,8 @@ export interface SavedWatch {
   priorBlock: boolean;
   /** The priority project chosen explicitly; absent until one is. */
   priority?: string;
+  /** When that project last had an event or turn (C40). */
+  prioritySeenAt?: number;
   savedAt: number;
 }
 
@@ -38,6 +42,7 @@ export function loadSavedWatch(): SavedWatch | null {
     return {
       learn: flag("learn"), persona: flag("persona"), priorBlock: flag("priorBlock"),
       priority, savedAt: typeof raw.savedAt === "number" ? raw.savedAt : 0,
+      prioritySeenAt: typeof raw.prioritySeenAt === "number" ? raw.prioritySeenAt : undefined,
     };
   } catch {
     return null;
@@ -52,6 +57,7 @@ export function saveWatch(update: Partial<Omit<SavedWatch, "savedAt">>): void {
     persona: update.persona ?? prev?.persona ?? false,
     priorBlock: update.priorBlock ?? prev?.priorBlock ?? false,
     priority: update.priority ?? prev?.priority,
+    prioritySeenAt: update.prioritySeenAt ?? prev?.prioritySeenAt,
     savedAt: Date.now(),
   };
   try {

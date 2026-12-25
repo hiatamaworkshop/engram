@@ -155,7 +155,7 @@ The receptor watch starts by default when the MCP server launches, and again whe
 | `priorBlock` | Inject prior session's experience arc into start response |
 | `learn` | Auto-calibrate receptor sensitivity from session fire patterns |
 
-`engram_watch` with `priority: "<projectId>"` (or `"here"` for the calling session's project) switches which project's signals are shown. On a secondary instance `engram_watch` is forwarded to the primary, so it works from any session. `status` lists the per-project scopes, marks the priority with `*`, and counts the events received per project.
+`engram_watch` with `priority: "<projectId>"` (or `"here"` for the calling session's project) switches which project's signals are shown. On a secondary instance `engram_watch` is forwarded to the primary, so it works from any session. When the priority project has had no events for 30 minutes (`ENGRAM_RECEPTOR_SCOPE_IDLE_MS`), the next prompt from another project moves the priority there. `status` lists the per-project scopes, marks the priority with `*`, and counts the events received per project.
 
 ## Data Cost Protocol (DCP)
 

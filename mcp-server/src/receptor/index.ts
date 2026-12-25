@@ -86,10 +86,44 @@ const _scopes = new ScopeTable(defaultPriority(), {
   },
 });
 
+/** When the priority project last had an event or turn, or was chosen (C40). */
+let _prioritySeenAt = Date.now();
+let _prioritySavedAt = 0;
+/** The last move the receptor made by itself, for status. */
+let _priorityMoved: { from: string; to: string; at: number } | null = null;
+/** How stale the saved prioritySeenAt may be: the file is not written per event. */
+const PRIORITY_SEEN_SAVE_MS = 60_000;
+
 /** Set the project whose scope presents. Called once at startup. */
 export function setPriorityProject(projectId: string | undefined): void {
   if (!projectId) return;
   _scopes.setPriority(normalizeProjectId(projectId));
+  _prioritySeenAt = Date.now();
+  _prioritySavedAt = 0; // the new priority's first activity is written at once
+}
+
+/** Activity of a project; only the priority project's keeps the priority where it is. */
+function markPrioritySeen(projectId: string): void {
+  if (!_scopes.isPriority(projectId)) return;
+  _prioritySeenAt = Date.now();
+  if (_prioritySeenAt - _prioritySavedAt < PRIORITY_SEEN_SAVE_MS) return;
+  _prioritySavedAt = _prioritySeenAt;
+  if (loadSavedWatch()?.priority === _scopes.priority) saveWatch({ prioritySeenAt: _prioritySeenAt });
+}
+
+/**
+ * The user prompted another project while the priority project had been quiet
+ * for as long as a scope lives: the priority follows the user there (C40).
+ * Nothing else moves it by itself, so parallel work does not flip it.
+ */
+function followPrompt(projectId: string): void {
+  if (projectId === UNKNOWN_PROJECT || _scopes.isPriority(projectId)) return;
+  if (Date.now() - _prioritySeenAt < SCOPE_IDLE_MS) return;
+  const from = _scopes.priority;
+  switchPriority(projectId);
+  saveWatch({ priority: _scopes.priority, prioritySeenAt: _prioritySeenAt });
+  _priorityMoved = { from, to: _scopes.priority, at: _prioritySeenAt };
+  console.error(`[receptor] priority moved: ${from} → ${_scopes.priority} (${from} was idle)`);
 }
 
 export function getPriorityProject(): string {
@@ -114,7 +148,7 @@ export function switchPriority(projectId: string): string {
   clearSubsystem();
   skipPreNeuronAlerts();
   clearLabelSampler();
-  _scopes.setPriority(id);
+  setPriorityProject(id);
   return `Priority: ${old} → ${id}`;
 }
 
@@ -173,7 +207,8 @@ export function runWatchCommand(cmd: WatchCommand): string {
   const parts: string[] = [];
   if (cmd.priority) {
     parts.push(switchPriority(cmd.priority));
-    saveWatch({ priority: _scopes.priority });
+    _prioritySeenAt = Date.now(); // naming the current one again renews it
+    saveWatch({ priority: _scopes.priority, prioritySeenAt: _prioritySeenAt });
   }
   if (cmd.action === "start" || cmd.action === "stop") {
     const isStart = cmd.action === "start";
@@ -182,7 +217,11 @@ export function runWatchCommand(cmd: WatchCommand): string {
     const takesEffect = isStart && !_watching;
     parts.push(setWatch(isStart, opts).message);
     if (takesEffect) {
-      saveWatch({ learn: !!cmd.learn, persona: !!cmd.persona, priorBlock: !!cmd.priorBlock, priority: _scopes.priority });
+      _prioritySeenAt = Date.now();
+      saveWatch({
+        learn: !!cmd.learn, persona: !!cmd.persona, priorBlock: !!cmd.priorBlock,
+        priority: _scopes.priority, prioritySeenAt: _prioritySeenAt,
+      });
     }
     return parts.join("\n");
   }
@@ -484,7 +523,10 @@ function executeAutoQueue(scope: ReceptorScope, present: boolean): void {
  */
 export function recordTurn(type: "user" | "agent", projectId?: string): void {
   if (!_watching) return;
-  _scopes.touch(projectId ?? _scopes.priority).commander.recordTurn(type);
+  const id = projectId ?? _scopes.priority;
+  if (type === "user") followPrompt(id); // before the Prior Block is handed out
+  markPrioritySeen(id);
+  _scopes.touch(id).commander.recordTurn(type);
 }
 
 // ---- Lens swap API ----
@@ -755,6 +797,7 @@ export function ingestEvent(raw: RawHookEvent, projectId?: string, sessionId?: s
   if (!_watching) return;
 
   const scope = _scopes.touch(projectId ?? _scopes.priority);
+  markPrioritySeen(scope.projectId);
   // Only the priority scope presents and feeds the experience layer
   // (directives, labels, adoption, session points, persona, pre-neuron).
   // "unknown" (no cwd) is never the priority unless it was set so.
@@ -901,7 +944,11 @@ export function ingestEvent(raw: RawHookEvent, projectId?: string, sessionId?: s
 export function startDefaultWatch(): string {
   const saved = loadSavedWatch();
   if (!saved) return setWatch(true, undefined, false).message;
-  if (saved.priority) setPriorityProject(saved.priority);
+  if (saved.priority) {
+    setPriorityProject(saved.priority);
+    // A file from before C40 has no time; when it was written is the best known
+    _prioritySeenAt = saved.prioritySeenAt ?? saved.savedAt;
+  }
   const opts = { learn: saved.learn, persona: saved.persona, priorBlock: saved.priorBlock };
   const on = Object.entries(opts).filter(([, v]) => v).map(([k]) => k);
   // priorBlock stays on, so the next stop still writes the package, but the
@@ -1066,6 +1113,10 @@ export function formatState(): string {
     `Receptor: ON  ${fmtElapsed(elapsed)}  ${state.eventCount} events  ${rate}/min`,
     `Priority: ${scope.projectId}  (the sections below are its scope)`,
   ];
+  if (_priorityMoved?.to === scope.projectId) {
+    const at = new Date(_priorityMoved.at).toTimeString().slice(0, 8);
+    lines.push(`  moved here ${at}: prompted while ${_priorityMoved.from} was idle`);
+  }
 
   // ---- A: Flow gate (hard neuron) ----
   const flowThr = ambient.effectiveThreshold("flow");
