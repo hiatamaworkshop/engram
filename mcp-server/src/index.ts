@@ -767,8 +767,15 @@ async function main() {
       deactivateProject(ctx, ctx.defaultProjectId).catch(() => {});
     }
   };
-  process.on("SIGTERM", cleanup);
-  process.on("SIGINT", cleanup);
+  // A handler replaces Node's default of ending on the signal, so it has to
+  // end the process itself (C38); the delay is the same as below.
+  const exitSoon = () => { setTimeout(() => process.exit(0), 500).unref(); };
+  const onSignal = () => {
+    cleanup();
+    exitSoon();
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
   process.on("beforeExit", cleanup);
 
   // An MCP client ends the server by closing stdin and kills it within a
@@ -776,7 +783,7 @@ async function main() {
   // only lets a Facade push leave; the /deactivate call stays with the signals.
   const onClientGone = () => {
     if (!stopReceptor()) return;
-    setTimeout(() => process.exit(0), 500).unref();
+    exitSoon();
   };
   process.stdin.once("end", onClientGone);
   process.stdin.once("close", onClientGone);
